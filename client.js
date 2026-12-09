@@ -263,6 +263,8 @@ const ENV = {
   bridge:      { bg: 0x05070d, fog: [46, 110], sky: 0x6f84c4, ground: 0x1a2030, hemi: 0.55 },
   lava_pit:    { bg: 0x120705, fog: [48, 120], sky: 0x9a7a6a, ground: 0x3a1a10, hemi: 0.5 },
   pillar_maze: { bg: 0x0e0a08, fog: [48, 120], sky: 0x8c97c4, ground: 0x3a2a20, hemi: 0.6 },
+  winter_wasteland:  { bg: 0xa9bfd2, fog: [36, 95], sky: 0xe6f2ff, ground: 0x9fb4c8, hemi: 0.7, key: 0xeaf3ff, keyI: 0.8 },
+  abandoned_factory: { bg: 0x06080b, fog: [44, 105], sky: 0x8497b0, ground: 0x1c2026, hemi: 0.5, key: 0xcdd8e8, keyI: 0.55 },
 };
 const TAU = Math.PI * 2;
 let arenaGroup = null;
@@ -568,6 +570,317 @@ function buildPillarMaze(map) {
   });
 }
 
+/* ---- shared helpers for the two newer arenas (mirror of the server's collision code) ---- */
+function pushOutOfSolids(map, x, z, r) {
+  let moved = false;
+  for (const c of map.circles || []) {
+    const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz), min = c.r + r;
+    if (d < min) { if (d < 1e-4) x = c.x + min; else { x = c.x + (dx / d) * min; z = c.z + (dz / d) * min; } moved = true; }
+  }
+  for (const b of map.crates || []) {
+    const qx = clamp(x, b.x - b.hx, b.x + b.hx), qz = clamp(z, b.z - b.hz, b.z + b.hz);
+    const dx = x - qx, dz = z - qz, d = Math.hypot(dx, dz);
+    if (d < r) {
+      if (d > 1e-4) { x = qx + (dx / d) * r; z = qz + (dz / d) * r; }
+      else {   // centre ended up inside the crate (huge frame step): leave through the nearest side that is not a wall
+        const c = [[b.x + b.hx + r, z], [b.x - b.hx - r, z], [x, b.z + b.hz + r], [x, b.z - b.hz - r]]
+          .sort((p, q) => Math.hypot(p[0] - x, p[1] - z) - Math.hypot(q[0] - x, q[1] - z));
+        const free = c.find((p) => { const f = fitBounds(map, p[0], p[1]); return Math.abs(f.x - p[0]) < 1e-6 && Math.abs(f.z - p[1]) < 1e-6; }) || c[0];
+        x = free[0]; z = free[1];
+      }
+      moved = true;
+    }
+  }
+  return { x, z, moved };
+}
+function fitBounds(map, x, z) {
+  if (map.type === 'winter_wasteland') {
+    const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  const lim = map.half - 0.5;
+  return { x: clamp(x, -lim, lim), z: clamp(z, -lim, lim) };
+}
+/** Winter Wasteland: is this point on an ice patch? */
+function iceAt(map, x, z) {
+  if (!map || !map.ice) return false;
+  for (const p of map.ice) if (Math.hypot(x - p.x, z - p.z) < p.r) return true;
+  return false;
+}
+/** Abandoned Factory: the conveyor belt under this point (or null). */
+function beltAt(map, x, z) {
+  if (!map || !map.belts) return null;
+  for (const b of map.belts) if (Math.abs(x - b.x) <= b.hx && Math.abs(z - b.z) <= b.hz) return b;
+  return null;
+}
+
+/* ---- small canvas-texture helpers (cached, never disposed — same as the stone / lava textures) ---- */
+function canvasTex(w, h, draw, rx = 1, rz = rx) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(rx, rz);
+  t.anisotropy = 4;
+  return t;
+}
+function cachedTex(key, mk) { return texCache[key] || (texCache[key] = mk()); }
+
+function snowTex(rx, rz = rx) {
+  return cachedTex(`snow${rx.toFixed(2)}x${rz.toFixed(2)}`, () => canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#e4edf6'; g.fillRect(0, 0, w, h);
+    for (let i = 0; i < 26; i++) {                       // soft drifts
+      const x = Math.random() * w, y = Math.random() * h, r = rand(20, 60);
+      for (const ox of [-w, 0, w]) for (const oy of [-h, 0, h]) {
+        const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+        gr.addColorStop(0, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+      }
+    }
+    for (let i = 0; i < 700; i++) { g.fillStyle = `rgba(120,150,190,${Math.random() * 0.14})`; g.fillRect(Math.random() * w, Math.random() * h, 1 + Math.random() * 2, 1 + Math.random() * 2); }
+  }, rx, rz));
+}
+function iceTex() {
+  return cachedTex('ice', () => canvasTex(256, 256, (g, w, h) => {
+    const gr = g.createLinearGradient(0, 0, w, h);
+    gr.addColorStop(0, '#cdf1ff'); gr.addColorStop(0.5, '#9ad4f0'); gr.addColorStop(1, '#bfe8fb');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.lineCap = 'round';
+    g.strokeStyle = 'rgba(255,255,255,0.5)'; g.lineWidth = 1.4;           // hairline cracks
+    for (let i = 0; i < 16; i++) {
+      let x = Math.random() * w, y = Math.random() * h; g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 4; k++) { x += rand(-34, 34); y += rand(-34, 34); g.lineTo(x, y); }
+      g.stroke();
+    }
+    g.strokeStyle = 'rgba(255,255,255,0.22)'; g.lineWidth = 14;           // glossy streaks
+    for (let i = 0; i < 3; i++) { const o = rand(-40, 220); g.beginPath(); g.moveTo(o, 0); g.lineTo(o + 120, h); g.stroke(); }
+  }, 1, 1));
+}
+function plateTex(rx, rz = rx) {
+  return cachedTex(`plate${rx.toFixed(2)}x${rz.toFixed(2)}`, () => canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#1b1e23'; g.fillRect(0, 0, w, h);
+    const s = w / 2;
+    for (let iy = 0; iy < 2; iy++) for (let ix = 0; ix < 2; ix++) {
+      const v = 38 + Math.floor(Math.random() * 14);
+      g.fillStyle = `rgb(${v},${v + 3},${v + 9})`; g.fillRect(ix * s + 3, iy * s + 3, s - 6, s - 6);
+      g.fillStyle = 'rgba(160,170,185,0.5)';
+      for (const [px, py] of [[12, 12], [s - 12, 12], [12, s - 12], [s - 12, s - 12]]) { g.beginPath(); g.arc(ix * s + px, iy * s + py, 2.4, 0, TAU); g.fill(); }
+    }
+    for (let i = 0; i < 14; i++) { g.fillStyle = `rgba(0,0,0,${0.15 + Math.random() * 0.2})`; g.beginPath(); g.arc(Math.random() * w, Math.random() * h, rand(6, 20), 0, TAU); g.fill(); }  // oil stains
+    for (let i = 0; i < 8; i++) { g.fillStyle = 'rgba(120,64,28,0.14)'; g.beginPath(); g.arc(Math.random() * w, Math.random() * h, rand(5, 16), 0, TAU); g.fill(); }              // rust
+    g.strokeStyle = 'rgba(190,200,215,0.09)'; g.lineWidth = 1;
+    for (let i = 0; i < 40; i++) { const x = Math.random() * w, y = Math.random() * h; g.beginPath(); g.moveTo(x, y); g.lineTo(x + rand(-30, 30), y + rand(-30, 30)); g.stroke(); }
+  }, rx, rz));
+}
+function woodTex() {
+  return cachedTex('wood', () => canvasTex(128, 128, (g, w, h) => {
+    g.fillStyle = '#8c5d2e'; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 16) { const v = Math.floor(Math.random() * 22); g.fillStyle = `rgb(${128 + v},${86 + v},${44 + v})`; g.fillRect(0, y + 1, w, 14); }
+    g.fillStyle = '#5a3818'; g.fillRect(0, 0, w, 11); g.fillRect(0, h - 11, w, 11); g.fillRect(0, 0, 11, h); g.fillRect(w - 11, 0, 11, h);   // frame
+    g.strokeStyle = '#5a3818'; g.lineWidth = 9; g.beginPath(); g.moveTo(8, 8); g.lineTo(w - 8, h - 8); g.stroke();                         // diagonal brace
+    g.fillStyle = '#2a2a2a'; for (const [x, y] of [[5, 5], [w - 5, 5], [5, h - 5], [w - 5, h - 5]]) g.fillRect(x - 1.5, y - 1.5, 3, 3);
+  }, 1, 1));
+}
+function metalCrateTex() {
+  return cachedTex('metalCrate', () => canvasTex(128, 128, (g, w, h) => {
+    g.fillStyle = '#56646d'; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(0,0,0,0.18)'; for (let x = 14; x < w - 12; x += 12) g.fillRect(x, 12, 4, h - 24);   // corrugation
+    g.fillStyle = '#2e3a41'; g.fillRect(0, 0, w, 10); g.fillRect(0, h - 10, w, 10); g.fillRect(0, 0, 10, h); g.fillRect(w - 10, 0, 10, h);
+    g.fillStyle = '#c99a1e'; g.fillRect(14, h / 2 - 7, w - 28, 14);                                          // yellow label band
+    g.fillStyle = '#1b1b1b'; for (let x = 18; x < w - 24; x += 18) { g.beginPath(); g.moveTo(x, h / 2 + 7); g.lineTo(x + 8, h / 2 - 7); g.lineTo(x + 14, h / 2 - 7); g.lineTo(x + 6, h / 2 + 7); g.fill(); }
+    g.fillStyle = 'rgba(150,80,30,0.25)'; for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(Math.random() * w, Math.random() * h, rand(4, 12), 0, TAU); g.fill(); }
+    g.fillStyle = 'rgba(200,210,220,0.6)'; for (const [x, y] of [[5, 5], [w - 5, 5], [5, h - 5], [w - 5, h - 5]]) { g.beginPath(); g.arc(x, y, 2, 0, TAU); g.fill(); }
+  }, 1, 1));
+}
+function beltTex(repeat) {
+  return cachedTex(`belt${repeat}`, () => canvasTex(256, 256, (g, w, h) => {
+    g.fillStyle = '#15171b'; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.04)'; for (let y = 0; y < h; y += 8) g.fillRect(0, y, w, 2);
+    g.fillStyle = '#f2b824';                                                                                  // chevron pointing +u (belt direction)
+    g.beginPath(); g.moveTo(34, 40); g.lineTo(104, 40); g.lineTo(200, 128); g.lineTo(104, 216); g.lineTo(34, 216); g.lineTo(130, 128); g.closePath(); g.fill();
+  }, repeat, 1));
+}
+
+/** Merge many small geometries (same material) into one draw call. */
+function mergeGeos(list) {
+  const parts = list.map((g) => (g.index ? g.toNonIndexed() : g));
+  let n = 0; parts.forEach((g) => { n += g.attributes.position.count; });
+  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3);
+  let o = 0;
+  parts.forEach((g) => { pos.set(g.attributes.position.array, o * 3); nor.set(g.attributes.normal.array, o * 3); o += g.attributes.position.count; });
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  list.forEach((g) => g.dispose()); parts.forEach((g) => g.dispose());
+  return out;
+}
+
+/* ---- Map 4: Winter Wasteland ---- */
+function buildWinter(map) {
+  const R = map.outerR;
+  const snowMat = std({ map: snowTex(R / 3), roughness: 0.95 });
+  const sideMat = std({ color: 0xb9cbdc, roughness: 1 });
+  put(new THREE.Mesh(new THREE.CylinderGeometry(R + 1, R + 1.2, 0.8, 56), [sideMat, snowMat, sideMat]), 0, -0.4, 0, false, true);
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), std({ map: snowTex(50), color: 0xc9d8e6, roughness: 1 }));
+  outer.rotation.x = -Math.PI / 2;
+  put(outer, 0, -0.8, 0, false, true);
+
+  // boulder + snow-cap ring that fences the arena in (two instanced meshes = two draw calls)
+  const RIM = 34;
+  const rim = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0), std({ color: 0x69727e, roughness: 1, flatShading: true }), RIM);
+  const caps = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 5), std({ color: 0xf2f7fc, roughness: 0.95 }), RIM);
+  const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), eu = new THREE.Euler(), v3 = new THREE.Vector3(), s3 = new THREE.Vector3();
+  for (let i = 0; i < RIM; i++) {
+    const a = (i / RIM) * TAU + rand(-0.05, 0.05), d = R + 1.7 + rand(0, 1.2), sc = rand(1.1, 2.2);
+    const x = Math.sin(a) * d, z = Math.cos(a) * d;
+    v3.set(x, sc * 0.35, z); s3.set(sc, sc * rand(0.6, 1), sc * rand(0.9, 1.3));
+    q.setFromEuler(eu.set(rand(0, 3), rand(0, TAU), rand(0, 0.5))); m4.compose(v3, q, s3); rim.setMatrixAt(i, m4);
+    v3.set(x, sc * 0.9, z); s3.set(sc * 0.95, sc * 0.4, sc * 0.95); q.identity(); m4.compose(v3, q, s3); caps.setMatrixAt(i, m4);
+  }
+  [rim, caps].forEach((m) => { m.frustumCulled = false; m.receiveShadow = true; arenaGroup.add(m); });
+
+  // ice patches: glossy, slightly translucent discs with a pale rim
+  const iceMat = std({ map: iceTex(), color: 0xd6f1ff, roughness: 0.06, metalness: 0.25, emissive: 0x1d4e70, emissiveIntensity: 0.35,
+    transparent: true, opacity: 0.93, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  const edgeMat = new THREE.MeshBasicMaterial({ color: 0xeafbff, transparent: true, opacity: 0.55 });
+  map.ice.forEach((p) => {
+    put(new THREE.Mesh(new THREE.CircleGeometry(p.r, 36).rotateX(-Math.PI / 2), iceMat), p.x, 0.02, p.z, false, true);
+    put(new THREE.Mesh(new THREE.RingGeometry(p.r - 0.14, p.r + 0.04, 36).rotateX(-Math.PI / 2), edgeMat), p.x, 0.035, p.z, false, false);
+  });
+  arena.anim.push((t) => { iceMat.emissiveIntensity = 0.35 + Math.sin(t * 1.6) * 0.12; });
+
+  // obstacles: rocks (snow-capped) and bare, leafless trees. Colliders = the circles in map.circles.
+  const rockMat = std({ color: 0x77808c, roughness: 0.95, flatShading: true });
+  const capMat = std({ color: 0xf4f9ff, roughness: 0.9, flatShading: true });
+  const barkMat = std({ color: 0x4a3b30, roughness: 1, flatShading: true });
+  const snowBase = std({ color: 0xf2f7fc, roughness: 0.95 });
+  map.circles.forEach((c) => {
+    if (c.kind === 'rock') {
+      const rock = put(new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), rockMat), c.x, c.r * 0.5, c.z);
+      rock.scale.set(c.r, c.r * 0.85, c.r * 1.05); rock.rotation.set(0.2, c.s, 0.1);
+      const cap = put(new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), capMat), c.x, c.r * 1.08, c.z, false, true);
+      cap.scale.set(c.r * 0.72, c.r * 0.3, c.r * 0.72); cap.rotation.y = c.s;
+      const small = put(new THREE.Mesh(new THREE.DodecahedronGeometry(1, 0), rockMat), c.x + Math.cos(c.s) * c.r * 0.75, c.r * 0.22, c.z + Math.sin(c.s) * c.r * 0.75);
+      small.scale.setScalar(c.r * 0.42); small.rotation.set(c.s, 0.5, 0);
+    } else {
+      const h = 3.2 + ((c.s * 7.31) % 1) * 1.3;
+      const parts = [new THREE.CylinderGeometry(0.1, 0.27, h, 7).translate(0, h / 2, 0)];
+      const mb = new THREE.Matrix4(), mt = new THREE.Matrix4(), qq = new THREE.Quaternion(), ee = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1);
+      for (let i = 0; i < 7; i++) {
+        const y = h * (0.34 + i * 0.09), len = h * 0.46 * (1 - (y / h) * 0.55), az = c.s + i * 2.4, tilt = 0.75 + (i % 3) * 0.12;
+        qq.setFromEuler(ee.set(tilt, az, 0, 'YXZ')); mb.compose(v3.set(0, y, 0), qq, one);
+        parts.push(new THREE.CylinderGeometry(0.02, 0.06, len, 5).translate(0, len / 2, 0).applyMatrix4(mb));
+        if (i % 2 === 0) {       // a twig forking off the branch
+          const tl = len * 0.5;
+          qq.setFromEuler(ee.set(0, 0, i % 4 === 0 ? 0.85 : -0.85)); mt.compose(v3.set(0, len * 0.62, 0), qq, one);
+          parts.push(new THREE.CylinderGeometry(0.012, 0.035, tl, 4).translate(0, tl / 2, 0).applyMatrix4(mt.premultiply(mb)));
+        }
+      }
+      const tree = put(new THREE.Mesh(mergeGeos(parts), barkMat), c.x, 0, c.z, true, false);
+      tree.rotation.y = 0;
+      const mound = put(new THREE.Mesh(new THREE.SphereGeometry(1, 8, 5), snowBase), c.x, 0.05, c.z, false, true);
+      mound.scale.set(0.8, 0.22, 0.8);
+    }
+  });
+
+  // gentle snowfall: one Points object, ~260 flakes recycled around the arena
+  const N = 260, fp = new Float32Array(N * 3), fs = new Float32Array(N), fph = new Float32Array(N);
+  for (let i = 0; i < N; i++) { fp[i * 3] = rand(-22, 22); fp[i * 3 + 1] = rand(0, 16); fp[i * 3 + 2] = rand(-22, 22); fs[i] = rand(0.9, 1.9); fph[i] = rand(0, TAU); }
+  const fg = new THREE.BufferGeometry();
+  fg.setAttribute('position', new THREE.BufferAttribute(fp, 3));
+  const flakes = new THREE.Points(fg, new THREE.PointsMaterial({ color: 0xffffff, size: 0.17, transparent: true, opacity: 0.85, depthWrite: false }));
+  flakes.frustumCulled = false;
+  arenaGroup.add(flakes);
+  arena.anim.push((t, dt) => {
+    for (let i = 0; i < N; i++) {
+      const i3 = i * 3;
+      fp[i3 + 1] -= fs[i] * dt;
+      fp[i3] += (Math.sin(t * 0.7 + fph[i]) * 0.35 + 0.45) * dt;
+      if (fp[i3 + 1] < 0) { fp[i3 + 1] = 16; fp[i3] = rand(-22, 22); fp[i3 + 2] = rand(-22, 22); }
+      if (fp[i3] > 22) fp[i3] = -22;
+    }
+    fg.attributes.position.needsUpdate = true;
+  });
+}
+
+/* ---- Map 5: Abandoned Factory ---- */
+function buildFactory(map) {
+  const H = map.half, S2 = H * 2 + 2;
+  const sideMat = std({ color: 0x2a2e34, roughness: 0.8, metalness: 0.4 });
+  const floorMat = std({ map: plateTex(S2 / 7), color: 0xc3ccd6, roughness: 0.5, metalness: 0.35 });
+  put(new THREE.Mesh(new THREE.BoxGeometry(S2, 0.8, S2), [sideMat, sideMat, floorMat, sideMat, sideMat, sideMat]), 0, -0.4, 0, false, true);
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), std({ map: plateTex(40), color: 0x4a5058, roughness: 1 }));
+  outer.rotation.x = -Math.PI / 2;
+  put(outer, 0, -0.8, 0, false, true);
+
+  // painted safety outline around the conveyor ring
+  const paint = std({ color: 0xb8901e, roughness: 0.8 });
+  [[0, -8, 16.3, 0.14], [0, 8, 16.3, 0.14], [-8, 0, 0.14, 16.3], [8, 0, 0.14, 16.3]].forEach(([x, z, w, d]) =>
+    put(new THREE.Mesh(new THREE.BoxGeometry(w, 0.02, d), paint), x, 0.012, z, false, true));
+
+  // perimeter walls (low, so the tilted camera still sees the near edge), columns, pipes, tall back wall with dim windows
+  const wh = 2.6, wt = 1.0, wc = H + 0.5;
+  const wallMat = std({ map: plateTex(S2 / 5, 0.7), color: 0x9aa3ad, roughness: 0.6, metalness: 0.3 });
+  const colMat = std({ color: 0x2b3036, roughness: 0.7, metalness: 0.5 });
+  const pipeMat = std({ color: 0x6b4a32, roughness: 0.6, metalness: 0.6 });
+  [[0, -wc, S2 + wt, wt], [0, wc, S2 + wt, wt], [-wc, 0, wt, S2 - wt], [wc, 0, wt, S2 - wt]].forEach(([x, z, w, d]) => {
+    put(new THREE.Mesh(new THREE.BoxGeometry(w, wh, d), wallMat), x, wh / 2, z);
+    const along = w > d, sx = Math.sign(x) || 0, sz = Math.sign(z) || 0;
+    for (const o of [-9, -3, 3, 9]) {
+      put(new THREE.Mesh(new THREE.BoxGeometry(0.8, wh + 0.5, 0.8), colMat), along ? o : x - sx * 0.4, (wh + 0.5) / 2, along ? z - sz * 0.4 : o);
+    }
+    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, S2 - 1, 8), pipeMat);
+    if (along) pipe.rotation.z = Math.PI / 2; else pipe.rotation.x = Math.PI / 2;
+    put(pipe, along ? 0 : x - sx * 0.6, 1.7, along ? z - sz * 0.6 : 0, false, false);
+  });
+  put(new THREE.Mesh(new THREE.BoxGeometry(S2 + 1, 2.4, 0.6), wallMat), 0, wh + 1.2, -wc - 0.1);
+  const winMat = new THREE.MeshBasicMaterial({ color: 0x2c4058 });
+  for (let i = -3; i <= 3; i++) put(new THREE.Mesh(new THREE.PlaneGeometry(1.8, 0.9), winMat), i * 3.4, wh + 1.3, -wc + 0.22, false, false);
+
+  // hanging lamps (pooled point lights, one of them faulty)
+  const lampShade = std({ color: 0x20242a, roughness: 0.6, metalness: 0.6 });
+  const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffe2a8 });
+  [[-6.5, -6.5], [6.5, -6.5], [-6.5, 6.5], [6.5, 6.5]].forEach(([x, z], i) => {
+    put(new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.6, 4), lampShade), x, 5.9, z, false, false);
+    put(new THREE.Mesh(new THREE.ConeGeometry(0.55, 0.4, 10, 1, true), lampShade), x, 5.0, z, false, false).material.side = THREE.DoubleSide;
+    put(new THREE.Mesh(new THREE.SphereGeometry(0.17, 8, 6), bulbMat), x, 4.88, z, false, false);
+    addTorchLight(i, x, 4.7, z, 2.1);
+    lightPool[i].color.setHex(0xffd9a0);
+  });
+  arena.anim.push((t) => { lightPool[2].intensity *= (Math.sin(t * 41) * Math.sin(t * 13) > 0.8 ? 0.25 : 1); });
+
+  // conveyor belts: dark rubber with scrolling yellow chevrons that point in the push direction
+  const steel = std({ color: 0x30353b, roughness: 0.5, metalness: 0.6 });
+  const rail = std({ color: 0xd2a21c, roughness: 0.6 });
+  const scrollers = [];
+  map.belts.forEach((b) => {
+    const alongX = b.dx !== 0, len = (alongX ? b.hx : b.hz) * 2, wid = (alongX ? b.hz : b.hx) * 2;
+    put(new THREE.Mesh(new THREE.BoxGeometry(b.hx * 2 + 0.3, 0.16, b.hz * 2 + 0.3), steel), b.x, 0.08, b.z, false, true);
+    const rep = Math.max(2, Math.round(len / wid));
+    const tex = beltTex(rep);
+    const surf = new THREE.Mesh(new THREE.PlaneGeometry(len, wid).rotateX(-Math.PI / 2), std({ map: tex, emissive: 0x3a2a04, emissiveMap: tex, emissiveIntensity: 0.9, roughness: 0.8 }));
+    surf.rotation.y = Math.atan2(-b.dz, b.dx);                       // local +x -> belt direction
+    put(surf, b.x, 0.172, b.z, false, true);
+    if (!scrollers.some((s) => s.tex === tex)) scrollers.push({ tex, tile: len / rep });
+    // yellow rail on the outer edge only (the inner edges open into the next belt of the ring)
+    const sd = alongX ? Math.sign(b.z) || 1 : Math.sign(b.x) || 1;
+    put(new THREE.Mesh(new THREE.BoxGeometry(alongX ? len : 0.16, 0.14, alongX ? 0.16 : len), rail),
+      b.x + (alongX ? 0 : sd * (b.hx + 0.04)), 0.2, b.z + (alongX ? sd * (b.hz + 0.04) : 0), false, true);
+  });
+  arena.anim.push((t) => { scrollers.forEach(({ tex, tile }) => { tex.offset.x = -((t * map.beltSpeed) / tile) % 1; }); });
+
+  // crates (colliders = map.crates, axis-aligned boxes). Wood and metal, varying sizes; tall ones carry a small crate on top.
+  const woodMat = std({ map: woodTex(), roughness: 0.9 });
+  const metalMat = std({ map: metalCrateTex(), roughness: 0.55, metalness: 0.4 });
+  map.crates.forEach((c) => {
+    const w = c.hx * 2, d = c.hz * 2, mat = c.m === 'wood' ? woodMat : metalMat;
+    put(new THREE.Mesh(new THREE.BoxGeometry(w, c.h, d), mat), c.x, c.h / 2, c.z);
+    if (c.h >= 1.8) put(new THREE.Mesh(new THREE.BoxGeometry(w * 0.5, 0.7, d * 0.5), c.m === 'wood' ? metalMat : woodMat), c.x + w * 0.12, c.h + 0.35, c.z - d * 0.1);
+  });
+}
+
 function buildArena(map, spawnPts) {
   disposeArena();
   arenaGroup = new THREE.Group();
@@ -579,10 +892,13 @@ function buildArena(map, spawnPts) {
   scene.fog.color.setHex(env.bg);
   scene.fog.near = env.fog[0]; scene.fog.far = env.fog[1];
   hemi.color.setHex(env.sky); hemi.groundColor.setHex(env.ground); hemi.intensity = env.hemi;
+  key.color.setHex(env.key || 0xffc98f); key.intensity = env.keyI || 0.75;   // winter / factory tint the sun, the others keep the warm default
 
   if (map.type === 'bridge') buildBridge(map);
   else if (map.type === 'lava_pit') buildLavaPit(map);
   else if (map.type === 'pillar_maze') buildPillarMaze(map);
+  else if (map.type === 'winter_wasteland') buildWinter(map);
+  else if (map.type === 'abandoned_factory') buildFactory(map);
   else buildClassic();
 
   addSpawnMarkers(spawnPts || lobbySpawnPts());
@@ -612,6 +928,16 @@ function constrainPos(map, x, z, r, air) {
     const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
+  }
+  if (map.type === 'winter_wasteland' || map.type === 'abandoned_factory') {
+    let c = fitBounds(map, x, z);
+    if (air) return c;        // Heroic Leap: sail over rocks, trees and crates
+    for (let pass = 0; pass < 3; pass++) {
+      const o = pushOutOfSolids(map, c.x, c.z, r);
+      c = fitBounds(map, o.x, o.z);
+      if (!o.moved) break;
+    }
+    return c;
   }
   const lim = map.half - 0.5, min = map.pillarR + r;
   x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
@@ -1097,7 +1423,7 @@ const S = {
   finisher: null,     // { x, z } camera focus during the finisher
   zoom: 1,            // camera distance multiplier (smoothed)
 };
-const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
+const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
 const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
@@ -1165,7 +1491,7 @@ socket.on('roundStart', (d) => {
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
       k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot);
-      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.dashT = 0; L.leapT = 0; L.nextSlash = L.nextDash = 0; }
+      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = L.nextDash = 0; }
     });
   }
   $('roundNum').textContent = d.round;
@@ -1368,6 +1694,13 @@ socket.on('hit', (h) => {
     const ak = S.knights.get(h.a);
     if (ak) { floatText(ak.pos.x, 2.6, ak.pos.z, `+${h.heal}`, 'heal'); burst(ak.pos.x, 1.2, ak.pos.z, 0xff4a5a, 8, 2, 3, 0.6); }
   }
+  if (h.sp > 0) {
+    burst(h.x, 1.0, h.z, 0x9fe8ff, 12, 3, 3, 0.6);
+    if (mine) {                                       // Frostbite Edge: keep the stronger slow if one is already running
+      const nowT = performance.now(), cur = nowT < L.slowUntil ? L.slowK : 1;
+      L.slowK = Math.min(cur, 1 - h.sp); L.slowUntil = Math.max(L.slowUntil, nowT + h.sd * 1000);
+    }
+  }
   if (mine) {
     L.kx += h.kx; L.kz += h.kz;
     S.shake = Math.max(S.shake, heavy ? 1.1 : 0.7);
@@ -1401,14 +1734,23 @@ socket.on('fall', (d) => {
   }
 });
 
-// A Shockwave Slash smashed into a pillar.
+// Second Wind: a killing blow was survived.
+socket.on('secondWind', (d) => {
+  burst(d.x, 1.1, d.z, 0xfff1a8, 40, 7, 6, 0.9);
+  burst(d.x, 1.1, d.z, 0x8ef07a, 16, 4, 5, 0.7);
+  floatText(d.x, 2.8, d.z, 'SECOND WIND!', 'heal');
+  Sfx.pick();
+  S.shake = Math.max(S.shake, d.t === S.me ? 0.8 : 0.3);
+});
+
+// A Shockwave Slash smashed into a pillar / rock / tree / crate.
 socket.on('projBlock', (d) => {
   burst(d.x, 0.9, d.z, 0xcfc6b6, 14, 4, 3, 0.4);
   burst(d.x, 0.9, d.z, 0x7fe0ff, 8, 3, 2, 0.3);
   Sfx.clink();
 });
 
-socket.on('snap', (d) => { L.x = d.x; L.z = d.z; L.kx = L.kz = 0; });
+socket.on('snap', (d) => { L.x = d.x; L.z = d.z; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; });
 socket.on('connect_error', () => toast('Connection problem — retrying...'));
 socket.on('disconnect', () => {
   toast('Disconnected from server.');
@@ -1503,6 +1845,8 @@ const MAP_HINTS = {
   bridge: 'Knock your foes off the edge — a fall is fatal',
   lava_pit: 'The lava burns instantly — keep your footing',
   pillar_maze: 'Pillars stop Shockwave slashes · Blink passes through',
+  winter_wasteland: 'Ice patches make you slide · rocks and trees block Shockwave slashes',
+  abandoned_factory: 'Conveyor belts drag you along · crates block Shockwave slashes',
 };
 function showMapBanner(round, map) {
   const b = $('mapBanner');
@@ -1887,7 +2231,8 @@ function updateLocal(dt, nowMs) {
 
   if (S.keys.Space || S.mouse.down) trySlash(S.mouse.down);
 
-  let vx, vz;
+  const slowK = nowMs < L.slowUntil ? L.slowK : 1;   // Frostbite Edge: chilled by an enemy hit
+  let vx, vz, free = false;                          // free = steering allowed (not mid-dash / mid-leap)
   if (L.leapT > 0) {
     L.leapT -= dt;                                  // Heroic Leap: committed straight-line flight (steering locked)
     const sp = st.leapDist / st.leapDur;
@@ -1898,15 +2243,44 @@ function updateLocal(dt, nowMs) {
     vx = L.dx * sp; vz = L.dz * sp;
     if (Math.random() < 0.7) emit(L.x, 0.3, L.z, rand(-1, 1), rand(0.5, 1.5), rand(-1, 1), 0xcdbd90, 0.35);
   } else {
-    vx = mv.x * st.speed; vz = mv.z * st.speed;
+    free = true;
+    vx = mv.x * st.speed * slowK; vz = mv.z * st.speed * slowK;
   }
-  L.kx *= Math.exp(-dt * 7); L.kz *= Math.exp(-dt * 7);
-  L.x += (vx + L.kx) * dt;
-  L.z += (vz + L.kz) * dt;
+
+  // --- map mechanics (the local client owns its own movement, so friction and belts live here) ---
+  const airborne = L.leapT > 0;
+  const map = S.map;
+  const onIce = !airborne && iceAt(map, L.x, L.z);
+  const grip = st.iceGrip || 0;                      // Frostwalker Cleats
+  if (free) {
+    if (onIce) L.slide = 0.45;                       // stay in "slippery" mode briefly after leaving the ice
+    if (L.slide > 0) {
+      L.slide -= dt;
+      const rate = onIce ? lerp((map && map.slide) || 3, 14, grip) : 14;   // low rate = slow to steer / stop = slides
+      const f = 1 - Math.exp(-dt * rate);
+      L.vx += (vx - L.vx) * f; L.vz += (vz - L.vz) * f;
+      vx = L.vx; vz = L.vz;
+      if (onIce && Math.hypot(vx, vz) > 2.5 && Math.random() < 0.3) emit(L.x + rand(-0.3, 0.3), 0.1, L.z + rand(-0.3, 0.3), rand(-0.6, 0.6), rand(0.4, 1.2), rand(-0.6, 0.6), 0xe4f7ff, 0.4, 3);
+    } else { L.vx = vx; L.vz = vz; }                 // normal ground: instant response, exactly like before
+  } else {                                           // dash / leap: committed; keep a run-speed worth of momentum for the landing
+    const m = Math.hypot(vx, vz) || 1, c = Math.min(1, st.speed / m);
+    L.vx = vx * c; L.vz = vz * c;
+    if (onIce) L.slide = 0.45;
+  }
+  if (slowK < 1 && Math.random() < 0.12) emit(L.x + rand(-0.4, 0.4), rand(0.4, 1.6), L.z + rand(-0.4, 0.4), rand(-0.3, 0.3), rand(0, 0.8), rand(-0.3, 0.3), 0x9fe8ff, 0.5, 1);
+  const kd = onIce ? lerp(3, 7, grip) : 7;           // knockback also slides further on ice
+  L.kx *= Math.exp(-dt * kd); L.kz *= Math.exp(-dt * kd);
+  // conveyor belts: smoothly accelerate towards the belt velocity, ease off when stepping away
+  const belt = airborne ? null : beltAt(map, L.x, L.z);
+  const bs = belt ? (map.beltSpeed || 0) * (st.beltMul == null ? 1 : st.beltMul) : 0;   // Magnet Boots
+  const bf = 1 - Math.exp(-dt * (belt ? 9 : 5));
+  L.bx += ((belt ? belt.dx * bs : 0) - L.bx) * bf;
+  L.bz += ((belt ? belt.dz * bs : 0) - L.bz) * bf;
+  L.x += (vx + L.kx + L.bx) * dt;
+  L.z += (vz + L.kz + L.bz) * dt;
 
   // soft collision with other knights (airborne = we fly over them)
   const rs = 0.55 * k.size;
-  const airborne = L.leapT > 0;
   for (const [id, o] of S.knights) {
     if (airborne || id === S.me || !o.alive) continue;
     const dx = L.x - o.pos.x, dz = L.z - o.pos.z;

@@ -7,7 +7,7 @@
  *  - Clients own their own movement (position/rotation are relayed at ~25Hz and sanity-checked).
  *  - The server owns everything that matters for fairness: cooldowns, hit validation, damage,
  *    health, projectiles, fire trails, round/score state and the upgrade (self-balancing) flow.
- *  - Every round a random arena layout is chosen (bridge / lava_pit / pillar_maze). The server
+ *  - Every round a random arena layout is chosen (bridge / lava_pit / pillar_maze / winter_wasteland / abandoned_factory). The server
  *    owns spawn points, ring-out / lava deaths, pillar collisions and projectile blocking.
  */
 
@@ -76,6 +76,11 @@ const UPGRADES = [
   { id: 'blink',      name: 'Blink Step',        icon: '🔥', desc: 'Dash teleports forward and leaves a damaging fire trail.' },
   { id: 'anchor',     name: 'Heavy Anchor',      icon: '⚓', desc: 'Take 60% less knockback (×0.4 per stack). Wreathed in dark iron.' },
   { id: 'gust',       name: 'Gust Slash',        icon: '🌪️', desc: 'Your hits knock foes back twice as far, but sword damage is -15%.' },
+  { id: 'frostwalker', name: 'Frostwalker Cleats', icon: '⛸️', desc: 'Spiked soles: grip the ice. Ice patches barely make you slide (stacks to full traction).' },
+  { id: 'magboots',   name: 'Magnet Boots',      icon: '🧲', desc: 'Conveyor belts push you 65% less (×0.35 per stack).' },
+  { id: 'frostbite',  name: 'Frostbite Edge',    icon: '🧊', desc: 'Your hits chill foes: 30% slower for 1.6s (stacks stronger and longer).' },
+  { id: 'secondwind', name: 'Second Wind',       icon: '🕊️', desc: 'Once per round, a killing blow leaves you alive with 20% health. +1 charge per stack.' },
+  { id: 'executioner', name: "Executioner's Axe", icon: '🪓', desc: '+35% damage against foes below 40% health (per stack).' },
   { id: 'leap',       name: 'Heroic Leap',       icon: '🦅', desc: 'Dash becomes an airborne leap: soar over lava, bridge gaps and pillars. Stacks leap farther.' },
 ];
 const UPGRADE_IDS = UPGRADES.map((u) => u.id);
@@ -111,6 +116,15 @@ function computeStats(up) {
     leap,                                        // Heroic Leap replaces the dash (takes priority over Blink Step)
     leapDist: BASE.leapDist + Math.max(0, leap - 1),
     leapDur: BASE.leapDur,
+    // --- winter / factory / utility upgrades ---
+    iceGrip: 1 - Math.pow(0.35, n('frostwalker')),   // 0 = slides like everyone, ->1 = full traction on ice
+    beltMul: Math.pow(0.35, n('magboots')),          // conveyor push multiplier
+    frost: n('frostbite'),
+    frostSlow: n('frostbite') ? Math.min(0.6, 0.3 + 0.1 * (n('frostbite') - 1)) : 0,
+    frostDur: n('frostbite') ? 1.6 + 0.4 * (n('frostbite') - 1) : 0,
+    secondWind: n('secondwind'),                     // death-saves per round
+    exec: n('executioner'),
+    execMul: 1 + 0.35 * n('executioner'),
   };
 }
 
@@ -149,7 +163,7 @@ function spawnFor(slot) {
 /* Arena layouts (map variants)                                       */
 /* ------------------------------------------------------------------ */
 const TAU = Math.PI * 2;
-const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze'];
+const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze', 'winter_wasteland', 'abandoned_factory'];
 const EDGE_TOL = 0.1; // how far a knight's centre may overhang an edge before falling
 
 // Pillar Maze: staggered grid of stone pillars (centre left open for the brawl).
@@ -161,6 +175,106 @@ const MAZE_PILLARS = (() => {
   }
   return out;
 })();
+
+// Abandoned Factory: a clockwise conveyor ring in the middle, crates (cover) around it. Mirrored randomly per round.
+const FACTORY = {
+  spawns: [{ x: 0, z: -10.3 }, { x: -9.6, z: 6.6 }, { x: 9.6, z: 6.6 }],
+  belts: [
+    { x: 0, z: -6, hx: 7.1, hz: 1.1, dx: 1, dz: 0 },
+    { x: 6, z: 0, hx: 1.1, hz: 4.9, dx: 0, dz: 1 },
+    { x: 0, z: 6, hx: 7.1, hz: 1.1, dx: -1, dz: 0 },
+    { x: -6, z: 0, hx: 1.1, hz: 4.9, dx: 0, dz: -1 },
+  ],
+  // crates near the outer walls sit flush against them (a gap narrower than a knight would only create jittery slivers)
+  crates: [
+    { x: -10.3, z: -1.5, hx: 1.2, hz: 0.8, h: 1.6, m: 'wood' },
+    { x: 10.5, z: 2.0, hx: 1.0, hz: 1.4, h: 1.8, m: 'metal' },
+    { x: -10.2, z: -10.2, hx: 1.3, hz: 1.3, h: 2.2, m: 'metal' },
+    { x: 10.5, z: -8.6, hx: 1.0, hz: 1.0, h: 1.4, m: 'wood' },
+    { x: -3.2, z: 10.4, hx: 1.6, hz: 1.1, h: 1.5, m: 'wood' },
+    { x: 3.6, z: 10.5, hx: 1.0, hz: 1.0, h: 1.8, m: 'metal' },
+    { x: 4.5, z: -10.6, hx: 0.9, hz: 0.9, h: 1.2, m: 'wood' },
+    { x: -5.0, z: -10.6, hx: 1.1, hz: 0.9, h: 1.6, m: 'metal' },
+    { x: -1.8, z: 0.9, hx: 1.0, hz: 1.0, h: 1.8, m: 'wood' },
+    { x: 2.4, z: -1.6, hx: 0.75, hz: 0.75, h: 1.3, m: 'metal' },
+  ],
+};
+
+/** Winter Wasteland: random ice patches + rocks + bare trees, all kept clear of the spawn points. */
+function buildWinter() {
+  const phase = Math.random() * TAU, R = 9;
+  const spawns = [0, 1, 2].map((i) => ({ x: r2(Math.sin(phase + i * TAU / 3) * R), z: r2(Math.cos(phase + i * TAU / 3) * R) }));
+  const near = (list, x, z, extra) => list.some((o) => Math.hypot(o.x - x, o.z - z) < o.r + extra);
+  const ice = [];
+  for (let t = 0; t < 300 && ice.length < 4; t++) {
+    const r = 2.0 + Math.random() * 1.3, a = Math.random() * TAU, d = 2.5 + Math.random() * 6.5;
+    const x = Math.sin(a) * d, z = Math.cos(a) * d;
+    if (Math.hypot(x, z) + r > ARENA_R - 1.2) continue;
+    if (spawns.some((s) => Math.hypot(s.x - x, s.z - z) < r + 2.2)) continue;   // nobody spawns on ice
+    if (near(ice, x, z, r + 0.6)) continue;
+    ice.push({ x: r2(x), z: r2(z), r: r2(r) });
+  }
+  const circles = [];
+  const scatter = (n, rMin, rMax, kind) => {
+    let placed = 0;
+    for (let t = 0; t < 400 && placed < n; t++) {
+      const r = rMin + Math.random() * (rMax - rMin), a = Math.random() * TAU, d = 2.6 + Math.random() * 8.2;
+      const x = Math.sin(a) * d, z = Math.cos(a) * d;
+      if (Math.hypot(x, z) + r > ARENA_R - 1.4) continue;
+      if (spawns.some((s) => Math.hypot(s.x - x, s.z - z) < r + 2.6)) continue;
+      if (near(ice, x, z, r + 0.3)) continue;                                     // keep obstacles off the ice
+      if (near(circles, x, z, r + 1.8)) continue;                                 // always a gap a knight can walk through
+      circles.push({ kind, x: r2(x), z: r2(z), r: r2(r), s: r2(Math.random() * TAU) });
+      placed++;
+    }
+  };
+  scatter(4, 1.0, 1.5, 'rock');
+  scatter(5, 0.45, 0.45, 'tree');   // collider = the trunk
+  return { type: 'winter_wasteland', name: 'Winter Wasteland', outerR: ARENA_R, slide: 3.0, ice, circles, spawns };
+}
+
+function buildFactory() {
+  const g = Math.random() < 0.5 ? 1 : -1, f = Math.random() < 0.5 ? 1 : -1;   // random mirrors
+  return {
+    type: 'abandoned_factory', name: 'Abandoned Factory', half: 12, beltSpeed: 3.2,
+    belts: FACTORY.belts.map((b) => ({ ...b, x: b.x * g, z: b.z * f, dx: b.dx * g, dz: b.dz * f })),
+    crates: FACTORY.crates.map((c) => ({ ...c, x: c.x * g, z: c.z * f })),
+    spawns: FACTORY.spawns.map((p) => ({ x: p.x * g, z: p.z * f })),
+  };
+}
+
+/** Solid obstacles shared by both new maps: circles (rocks / tree trunks) and axis-aligned boxes (crates). */
+function pushOutOfSolids(map, x, z, r) {
+  let moved = false;
+  for (const c of map.circles || []) {
+    const dx = x - c.x, dz = z - c.z, d = Math.hypot(dx, dz), min = c.r + r;
+    if (d < min) { if (d < 1e-4) x = c.x + min; else { x = c.x + (dx / d) * min; z = c.z + (dz / d) * min; } moved = true; }
+  }
+  for (const b of map.crates || []) {
+    const qx = clamp(x, b.x - b.hx, b.x + b.hx), qz = clamp(z, b.z - b.hz, b.z + b.hz);
+    const dx = x - qx, dz = z - qz, d = Math.hypot(dx, dz);
+    if (d < r) {
+      if (d > 1e-4) { x = qx + (dx / d) * r; z = qz + (dz / d) * r; }
+      else {   // centre ended up inside the crate (huge frame step): leave through the nearest side that is not a wall
+        const c = [[b.x + b.hx + r, z], [b.x - b.hx - r, z], [x, b.z + b.hz + r], [x, b.z - b.hz - r]]
+          .sort((p, q) => Math.hypot(p[0] - x, p[1] - z) - Math.hypot(q[0] - x, q[1] - z));
+        const free = c.find((p) => { const f = fitBounds(map, p[0], p[1]); return Math.abs(f.x - p[0]) < 1e-6 && Math.abs(f.z - p[1]) < 1e-6; }) || c[0];
+        x = free[0]; z = free[1];
+      }
+      moved = true;
+    }
+  }
+  return { x, z, moved };
+}
+function fitBounds(map, x, z) {
+  if (map.type === 'winter_wasteland') {
+    const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  const lim = map.half - 0.5;
+  return { x: clamp(x, -lim, lim), z: clamp(z, -lim, lim) };
+}
 
 function shuffle(arr) {
   for (let i = arr.length - 1; i > 0; i--) {
@@ -193,6 +307,8 @@ function buildMap(type) {
       spawns: [0, 1, 2].map((i) => ({ x: r2(Math.sin(phase + i * TAU / 3) * R), z: r2(Math.cos(phase + i * TAU / 3) * R) })),
     };
   }
+  if (type === 'winter_wasteland') return buildWinter();
+  if (type === 'abandoned_factory') return buildFactory();
   const f = Math.random() < 0.5 ? 1 : -1;
   return {
     type: 'pillar_maze', name: 'The Pillar Maze',
@@ -234,6 +350,16 @@ function constrain(map, x, z, r, air) {
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
   }
+  if (map.type === 'winter_wasteland' || map.type === 'abandoned_factory') {
+    let c = fitBounds(map, x, z);
+    if (air) return c;        // airborne (Heroic Leap): sails over rocks, trees and crates
+    for (let pass = 0; pass < 3; pass++) {
+      const o = pushOutOfSolids(map, c.x, c.z, r);
+      c = fitBounds(map, o.x, o.z);
+      if (!o.moved) break;
+    }
+    return c;
+  }
   const lim = map.half - 0.5;
   x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
   if (air) return { x, z };   // airborne (Heroic Leap): sails over the pillars
@@ -260,6 +386,16 @@ function projectileBlock(map, x, z) {
   if (map.type === 'pillar_maze') {
     if (Math.abs(x) > map.half + 1 || Math.abs(z) > map.half + 1) return 'out';
     for (const p of map.pillars) if (Math.hypot(x - p.x, z - p.z) < map.pillarR) return 'pillar';
+    return null;
+  }
+  if (map.type === 'winter_wasteland') {
+    if (Math.hypot(x, z) > map.outerR + 1) return 'out';
+    for (const c of map.circles) if (Math.hypot(x - c.x, z - c.z) < c.r) return 'pillar';
+    return null;
+  }
+  if (map.type === 'abandoned_factory') {
+    if (Math.abs(x) > map.half + 1 || Math.abs(z) > map.half + 1) return 'out';
+    for (const b of map.crates) if (Math.abs(x - b.x) < b.hx && Math.abs(z - b.z) < b.hz) return 'pillar';
     return null;
   }
   if (map.type === 'bridge') return (Math.abs(x) > map.bound.hx + 1.5 || Math.abs(z) > map.bound.hz + 1.5) ? 'out' : null;
@@ -487,6 +623,7 @@ function startRound(room) {
     p.airUntil = 0;
     p.lastAttacker = null;
     p.lastAttackAt = 0;
+    p.winds = 0;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
@@ -728,8 +865,20 @@ function recordDeath(room, victim, killerId, kind, x, z) {
   }
 }
 
+/** Second Wind: a fatal blow leaves the knight on 20% health (limited charges per round). */
+function deathSave(room, p) {
+  const s = p.stats;
+  if (!s.secondWind || (p.winds || 0) >= s.secondWind) return false;
+  p.winds = (p.winds || 0) + 1;
+  p.hp = Math.max(1, Math.round(s.maxHp * 0.2));
+  io.to(room.code).emit('secondWind', { t: p.id, x: r2(p.x), z: r2(p.z) });
+  return true;
+}
+
 function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (!tgt.alive) return;
+  // Executioner's Axe: bonus damage against wounded foes.
+  if (atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.exec > 0 && tgt.hp / tgt.stats.maxHp < 0.4) dmg *= atk.stats.execMul;
   const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
 
@@ -752,15 +901,18 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   let kb = (kind === 'proj' ? 6 : BASE.knock) / tgt.stats.size;
   kb *= tgt.stats.kbIn;
   if (atk) kb *= atk.stats.kbOut;
+  const frosty = !!(atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.frost > 0);
   io.to(room.code).emit('hit', {
     a: atk ? atk.id : null, t: tgt.id,
     d: Math.round(dmg), heal: Math.round(heal),
     x: r2(tgt.x), z: r2(tgt.z),
     kx: r2(dx * kb), kz: r2(dz * kb),
     k: kind,
+    // Frostbite Edge: the victim's client slows itself (sp = slow fraction, sd = seconds)
+    sp: frosty ? r2(atk.stats.frostSlow) : 0, sd: frosty ? r2(atk.stats.frostDur) : 0,
   });
 
-  if (tgt.hp <= 0) {
+  if (tgt.hp <= 0 && !deathSave(room, tgt)) {
     tgt.alive = false;
     io.to(room.code).emit('kill', { t: tgt.id, a: atk ? atk.id : null, x: r2(tgt.x), z: r2(tgt.z) });
     recordDeath(room, tgt, atk ? atk.id : null, kind, tgt.x, tgt.z);
@@ -778,7 +930,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
       a: tgt.id, t: atk.id, d: Math.round(refl), heal: 0,
       x: r2(atk.x), z: r2(atk.z), kx: 0, kz: 0, k: 'thorns',
     });
-    if (atk.hp <= 0) {
+    if (atk.hp <= 0 && !deathSave(room, atk)) {
       atk.alive = false;
       io.to(room.code).emit('kill', { t: atk.id, a: tgt.id, x: r2(atk.x), z: r2(atk.z) });
       recordDeath(room, atk, tgt.id, 'thorns', atk.x, atk.z);
@@ -933,7 +1085,7 @@ function stepFires(room, now, dt) {
       const o = room.players.get(owner);
       if (o) o.mstats.totalDamageDealt += dealt;
       if (o && o.alive && o.stats.lifesteal > 0) o.hp = Math.min(o.stats.maxHp, o.hp + dmg * o.stats.lifesteal);
-      if (p.hp <= 0) {
+      if (p.hp <= 0 && !deathSave(room, p)) {
         p.alive = false;
         io.to(room.code).emit('kill', { t: p.id, a: owner, x: r2(p.x), z: r2(p.z) });
         recordDeath(room, p, owner, 'fire', p.x, p.z);
