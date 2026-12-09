@@ -9,6 +9,7 @@
  *    health, projectiles, fire trails, round/score state and the upgrade (self-balancing) flow.
  */
 
+const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const express = require('express');
@@ -21,7 +22,16 @@ const server = http.createServer(app);
 // CORS is open so the client can also be hosted elsewhere (e.g. itch.io) and still connect here.
 const io = new Server(server, { cors: { origin: '*' } });
 
-app.use(express.static(path.join(__dirname, 'public')));
+// Works with the intended layout (public/index.html + public/client.js) and also with a flat repo
+// where index.html and client.js sit next to server.js. In the flat case ONLY those two files are
+// served, so server.js and package.json are never exposed.
+const PUBLIC_DIR = path.join(__dirname, 'public');
+if (fs.existsSync(path.join(PUBLIC_DIR, 'index.html'))) {
+  app.use(express.static(PUBLIC_DIR));
+} else {
+  app.get('/client.js', (req, res) => res.sendFile(path.join(__dirname, 'client.js')));
+  app.get(['/', '/index.html'], (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+}
 app.get('/healthz', (req, res) => res.status(200).send('ok'));
 
 /* ------------------------------------------------------------------ */
