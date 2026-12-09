@@ -45,7 +45,8 @@ const WIN_SCORE = 5;           // first to 5 round wins
 const MAX_PLAYERS = 3;
 const COUNTDOWN_MS = 3000;
 const UPGRADE_MS = 15000;
-const MATCH_OVER_MS = 8000;
+const MATCH_OVER_MS = 60000;   // MVP screen waits for everyone to click "Return to Lobby" (or this timeout)
+const FINISHER_MS = 600;       // slow-mo finisher length before the upgrade screen appears
 
 const BASE = {
   hp: 100,
@@ -60,6 +61,8 @@ const BASE = {
   knock: 11,
   projSpeed: 15,
   spawnR: 8,
+  leapDist: 8.5,       // Heroic Leap: horizontal distance of the jump
+  leapDur: 0.7,        // Heroic Leap: airtime in seconds
 };
 
 const UPGRADES = [
@@ -71,6 +74,9 @@ const UPGRADES = [
   { id: 'thorns',     name: 'Thorns Armor',      icon: '🌵', desc: 'Reflect 30% of melee damage to the attacker.' },
   { id: 'shockwave',  name: 'Shockwave Slash',   icon: '🌊', desc: 'Sword swings fire a short-range energy projectile.' },
   { id: 'blink',      name: 'Blink Step',        icon: '🔥', desc: 'Dash teleports forward and leaves a damaging fire trail.' },
+  { id: 'anchor',     name: 'Heavy Anchor',      icon: '⚓', desc: 'Take 60% less knockback (×0.4 per stack). Wreathed in dark iron.' },
+  { id: 'gust',       name: 'Gust Slash',        icon: '🌪️', desc: 'Your hits knock foes back twice as far, but sword damage is -15%.' },
+  { id: 'leap',       name: 'Heroic Leap',       icon: '🦅', desc: 'Dash becomes an airborne leap: soar over lava, bridge gaps and pillars. Stacks leap farther.' },
 ];
 const UPGRADE_IDS = UPGRADES.map((u) => u.id);
 
@@ -79,16 +85,17 @@ function computeStats(up) {
   const n = (id) => up[id] || 0;
   const shock = n('shockwave');
   const blink = n('blink');
+  const leap = n('leap');
   return {
     swordScale: 1 + 0.5 * n('goliath'),
     reach: BASE.reach * (1 + 0.5 * n('goliath')),
     speed: BASE.speed * (1 + 0.3 * n('zephyr')),
-    dashCd: BASE.dashCd * Math.pow(0.75, n('zephyr')),
+    dashCd: BASE.dashCd * Math.pow(0.75, n('zephyr')) * (leap ? 1.4 : 1),
     maxHp: Math.round(BASE.hp * (1 + 0.5 * n('juggernaut'))),
     size: 1 + 0.2 * n('juggernaut'),
     lifesteal: 0.25 * n('vampiric'),
     attackCd: BASE.attackCd / (1 + n('berserker')),
-    damage: 1 + 0.25 * n('berserker'),
+    damage: (1 + 0.25 * n('berserker')) * Math.pow(0.85, n('gust')),   // Gust Slash: -15% sword damage per stack
     thorns: Math.min(0.9, 0.3 * n('thorns')),
     shock,
     shockDmg: shock ? 10 * (1 + 0.5 * (shock - 1)) : 0,
@@ -96,6 +103,14 @@ function computeStats(up) {
     blink,
     fireDps: 10 * blink,
     dashDist: blink ? BASE.blinkDist : BASE.dashDist,
+    // --- map-synergy upgrades ---
+    anchor: n('anchor'),
+    kbIn: Math.pow(0.4, n('anchor')),            // Heavy Anchor: never reaches 0
+    gust: n('gust'),
+    kbOut: 1 + n('gust'),                        // Gust Slash: +100% knockback per stack
+    leap,                                        // Heroic Leap replaces the dash (takes priority over Blink Step)
+    leapDist: BASE.leapDist + Math.max(0, leap - 1),
+    leapDur: BASE.leapDur,
   };
 }
 
@@ -205,7 +220,7 @@ function hazardAt(map, x, z) {
 }
 
 /** Keep a knight (radius r) inside the arena walls and out of the pillars. Hazards are NOT blocked. */
-function constrain(map, x, z, r) {
+function constrain(map, x, z, r, air) {
   if (!map) {
     const m = Math.hypot(x, z), maxR = ARENA_R - 0.5;
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
@@ -221,6 +236,7 @@ function constrain(map, x, z, r) {
   }
   const lim = map.half - 0.5;
   x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+  if (air) return { x, z };   // airborne (Heroic Leap): sails over the pillars
   const min = map.pillarR + r;
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
@@ -278,6 +294,8 @@ function createRoom() {
     token: 0,
     timeouts: new Set(),
     pending: new Set(),
+    returned: new Set(),
+    lastDeath: null,
     autoTimer: null,
     lastTick: Date.now(),
   };
@@ -301,6 +319,10 @@ function clearTimers(room) {
   room.token++;
 }
 
+function newMatchStats() {
+  return { totalDamageDealt: 0, damageTaken: 0, hitsSurvived: 0, kills: 0, environmentalDeaths: 0, lavaDeaths: 0, abyssDeaths: 0, dashesUsed: 0 };
+}
+
 function makePlayer(id, name, slot) {
   const sp = spawnFor(slot);
   const stats = computeStats({});
@@ -320,6 +342,10 @@ function makePlayer(id, name, slot) {
     lastSnap: 0,
     rejects: 0,
     offers: null,
+    mstats: newMatchStats(),
+    airUntil: 0,
+    lastAttacker: null,
+    lastAttackAt: 0,
   };
 }
 
@@ -338,6 +364,7 @@ function publicRoom(room) {
     round: room.round,
     map: room.mapType,
     pending: [...room.pending],
+    returned: [...room.returned],
     players,
   };
 }
@@ -402,6 +429,7 @@ function removePlayer(socket) {
     emitRoom(room);
     if (room.phase === 'fight') checkRoundEnd(room);
     else if (room.phase === 'upgrade') onPicked(room);
+    else if (room.phase === 'over') checkReturn(room);
     return;
   }
   emitRoom(room);
@@ -421,6 +449,7 @@ function startMatch(room) {
     p.score = 0;
     p.up = {};
     p.stats = computeStats(p.up);
+    p.mstats = newMatchStats();
   }
   startRound(room);
 }
@@ -432,6 +461,7 @@ function startRound(room) {
   room.projectiles = [];
   room.fires = [];
   room.pending.clear();
+  room.lastDeath = null;
 
   // New random arena layout every round, with valid spawn points on safe ground.
   const map = buildMap(pickMapType(room.mapType));
@@ -454,6 +484,9 @@ function startRound(room) {
     p.lastSlash = 0;
     p.lastDash = 0;
     p.ignoreUntil = now + 300;
+    p.airUntil = 0;
+    p.lastAttacker = null;
+    p.lastAttackAt = 0;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
@@ -481,7 +514,6 @@ function pickOffers() {
 }
 
 function endRound(room, winner) {
-  room.phase = 'upgrade';
   room.projectiles = [];
   room.fires = [];
   for (const p of room.players.values()) p.burning = false;
@@ -489,6 +521,37 @@ function endRound(room, winner) {
 
   const scores = {};
   for (const p of room.players.values()) scores[p.id] = p.score;
+  const winnerId = winner ? winner.id : null;
+
+  // Slow-mo finisher: the round was just decided by a final lethal blow / ring-out / lava fall.
+  // (Only when a single winner is left and the last death happened right now, not when someone merely disconnected.)
+  const ld = room.lastDeath;
+  const victim = ld ? room.players.get(ld.victimId) : null;
+  if (winner && victim && victim.id !== winner.id && Date.now() - ld.at < 500) {
+    let lx = victim.x - winner.x, lz = victim.z - winner.z;
+    const len = Math.hypot(lx, lz);
+    if (len > 0.001) { lx /= len; lz /= len; } else { lx = Math.sin(winner.rot); lz = Math.cos(winner.rot); }
+    room.phase = 'finisher';
+    io.to(room.code).emit('roundFinisher', {
+      winnerId,
+      victimId: victim.id,
+      x: ld.x, z: ld.z,
+      pos: { x: ld.x, z: ld.z },
+      kind: ld.kind,                       // melee | proj | thorns | fire | lava | abyss
+      lx: r2(lx), lz: r2(lz),              // direction the defeated knight is launched in
+      duration: FINISHER_MS / 1000,
+    });
+    emitRoom(room);
+    schedule(room, FINISHER_MS, () => concludeRound(room, winnerId, scores));
+    return;
+  }
+  concludeRound(room, winnerId, scores);
+}
+
+/** After the finisher (or immediately when there is none): match over, or the loser-upgrade screen. */
+function concludeRound(room, winnerId, scores) {
+  room.phase = 'upgrade';
+  const winner = winnerId ? room.players.get(winnerId) || null : null;
 
   if (winner && winner.score >= WIN_SCORE) {
     matchOver(room, winner, scores);
@@ -538,12 +601,89 @@ function onPicked(room) {
   schedule(room, 1800, () => startRound(room));
 }
 
+/* ------------------------------------------------------------------ */
+/* End-of-match MVP titles                                            */
+/* ------------------------------------------------------------------ */
+/**
+ * Every player gets a DISTINCT title. Titles are handed out in priority order, each to the best remaining
+ * candidate; "Wind Dancer" (dashes/leaps) is the fallback so nobody is ever left without one.
+ */
+function assignTitles(players) {
+  const left = new Set(players);
+  const out = new Map();
+  const best = (score) => {
+    let b = null, bs = -Infinity;
+    for (const p of left) {
+      const s = score(p.mstats);
+      if (s > bs || (s === bs && b && p.slot < b.slot)) { bs = s; b = p; }
+    }
+    return b ? { p: b, s: bs } : null;
+  };
+  const give = (p, title, icon, why) => { out.set(p.id, { title, icon, why }); left.delete(p); };
+
+  let c = best((m) => m.totalDamageDealt);
+  if (c && c.s > 0) give(c.p, 'The Butcher', '🪓', 'Dealt the most damage');
+
+  c = best((m) => m.environmentalDeaths);
+  if (c && c.s > 0) {
+    const m = c.p.mstats;
+    if (m.lavaDeaths >= m.abyssDeaths) give(c.p, 'Lava King', '🌋', 'Took the most swims in molten rock');
+    else give(c.p, 'Abyss Walker', '🕳️', 'Kept falling off the edge of the world');
+  }
+
+  c = best((m) => m.hitsSurvived + m.damageTaken / 10000);
+  if (c && c.s >= 1) give(c.p, 'Unkillable Cockroach', '🪳', 'Survived the most hits');
+
+  c = best((m) => m.dashesUsed);
+  if (c) give(c.p, 'Wind Dancer', '🍃', 'Dashed and leapt the most');
+
+  // Safety net (more players than titles can never happen with 3 players, but keep it airtight).
+  const spare = [['Steadfast Squire', '🛡️'], ['Humble Peasant', '🌾'], ['Wandering Sellsword', '🗡️']];
+  for (const p of [...left]) { const f = spare.shift() || ['Knight Errant', '⚔️']; give(p, f[0], f[1], 'Fought bravely'); }
+  return out;
+}
+
+function buildSummary(room) {
+  const list = [...room.players.values()];
+  const titles = assignTitles(list);
+  return list
+    .sort((a, b) => b.score - a.score || a.slot - b.slot)
+    .map((p) => {
+      const m = p.mstats, t = titles.get(p.id);
+      return {
+        id: p.id, name: p.name, slot: p.slot, score: p.score,
+        title: t.title, icon: t.icon, why: t.why,
+        stats: {
+          totalDamageDealt: Math.round(m.totalDamageDealt),
+          damageTaken: Math.round(m.damageTaken),
+          hitsSurvived: m.hitsSurvived,
+          kills: m.kills,
+          environmentalDeaths: m.environmentalDeaths,
+          lavaDeaths: m.lavaDeaths,
+          abyssDeaths: m.abyssDeaths,
+          dashesUsed: m.dashesUsed,
+        },
+      };
+    });
+}
+
 function matchOver(room, winner, scores) {
   room.phase = 'over';
   clearTimers(room);
-  io.to(room.code).emit('matchOver', { winnerId: winner.id, winnerName: winner.name, scores });
+  room.returned = new Set();
+  io.to(room.code).emit('matchOver', {
+    winnerId: winner.id, winnerName: winner.name, scores,
+    summary: buildSummary(room),
+    timeout: MATCH_OVER_MS / 1000,
+  });
   emitRoom(room);
   schedule(room, MATCH_OVER_MS, () => backToLobby(room, null));
+}
+
+/** The MVP screen stays up until every knight clicked "Play Again / Return to Lobby" (or the timeout hits). */
+function checkReturn(room) {
+  if (room.phase !== 'over') return;
+  if ([...room.players.keys()].every((id) => room.returned.has(id))) backToLobby(room, null);
 }
 
 function backToLobby(room, message) {
@@ -556,10 +696,14 @@ function backToLobby(room, message) {
   room.projectiles = [];
   room.fires = [];
   room.pending.clear();
+  room.returned = new Set();
+  room.lastDeath = null;
   for (const p of room.players.values()) {
     p.score = 0;
     p.up = {};
     p.stats = computeStats(p.up);
+    p.mstats = newMatchStats();
+    p.airUntil = 0;
     p.hp = p.stats.maxHp;
     p.alive = true;
     p.burning = false;
@@ -575,9 +719,28 @@ function backToLobby(room, message) {
 /* ------------------------------------------------------------------ */
 /* Combat                                                             */
 /* ------------------------------------------------------------------ */
+/** Remember how the latest death happened (feeds the slow-mo finisher) and credit the kill. */
+function recordDeath(room, victim, killerId, kind, x, z) {
+  room.lastDeath = { victimId: victim.id, killerId: killerId || null, kind, x: r2(x), z: r2(z), at: Date.now() };
+  if (killerId && killerId !== victim.id) {
+    const k = room.players.get(killerId);
+    if (k) k.mstats.kills++;
+  }
+}
+
 function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (!tgt.alive) return;
+  const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
+
+  // match-wide statistics (MVP screen)
+  tgt.mstats.damageTaken += dealt;
+  if (tgt.hp > 0) tgt.mstats.hitsSurvived++;
+  if (atk && atk.id !== tgt.id) {
+    atk.mstats.totalDamageDealt += dealt;
+    tgt.lastAttacker = atk.id;
+    tgt.lastAttackAt = Date.now();
+  }
 
   let heal = 0;
   if (atk && atk.alive && atk.stats.lifesteal > 0 && kind !== 'thorns') {
@@ -585,7 +748,10 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     atk.hp = Math.min(atk.stats.maxHp, atk.hp + heal);
   }
 
-  const kb = (kind === 'proj' ? 6 : BASE.knock) / tgt.stats.size; // big knights resist knockback
+  // Knockback: big knights resist it, Heavy Anchor cuts it (x0.4 per stack), Gust Slash multiplies it (+100% per stack).
+  let kb = (kind === 'proj' ? 6 : BASE.knock) / tgt.stats.size;
+  kb *= tgt.stats.kbIn;
+  if (atk) kb *= atk.stats.kbOut;
   io.to(room.code).emit('hit', {
     a: atk ? atk.id : null, t: tgt.id,
     d: Math.round(dmg), heal: Math.round(heal),
@@ -597,12 +763,17 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (tgt.hp <= 0) {
     tgt.alive = false;
     io.to(room.code).emit('kill', { t: tgt.id, a: atk ? atk.id : null, x: r2(tgt.x), z: r2(tgt.z) });
+    recordDeath(room, tgt, atk ? atk.id : null, kind, tgt.x, tgt.z);
   }
 
   // Thorns: reflect part of MELEE damage back to the attacker.
   if (kind === 'melee' && atk && atk.id !== tgt.id && atk.alive && tgt.stats.thorns > 0) {
     const refl = dmg * tgt.stats.thorns;
+    const reflDealt = Math.min(refl, atk.hp);
     atk.hp = Math.max(0, atk.hp - refl);
+    tgt.mstats.totalDamageDealt += reflDealt;
+    atk.mstats.damageTaken += reflDealt;
+    if (atk.hp > 0) atk.mstats.hitsSurvived++;
     io.to(room.code).emit('hit', {
       a: tgt.id, t: atk.id, d: Math.round(refl), heal: 0,
       x: r2(atk.x), z: r2(atk.z), kx: 0, kz: 0, k: 'thorns',
@@ -610,6 +781,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     if (atk.hp <= 0) {
       atk.alive = false;
       io.to(room.code).emit('kill', { t: atk.id, a: tgt.id, x: r2(atk.x), z: r2(atk.z) });
+      recordDeath(room, atk, tgt.id, 'thorns', atk.x, atk.z);
     }
   }
 }
@@ -622,7 +794,7 @@ function doSlash(room, p, rot) {
   p.lastSlash = now;
   p.rot = rot;
 
-  io.to(room.code).emit('slashFx', { id: p.id, rot: r2(rot), reach: r2(s.reach), scale: r2(s.swordScale), cd: r2(s.attackCd) });
+  io.to(room.code).emit('slashFx', { id: p.id, rot: r2(rot), reach: r2(s.reach), scale: r2(s.swordScale), cd: r2(s.attackCd), gust: s.gust });
 
   const fx = Math.sin(rot), fz = Math.cos(rot);
   for (const t of room.players.values()) {
@@ -658,6 +830,16 @@ function doDash(room, p, rot) {
   const s = p.stats;
   if (now - p.lastDash < s.dashCd * 1000 * 0.8) return;
   p.lastDash = now;
+  p.mstats.dashesUsed++;
+
+  if (s.leap > 0) {
+    // Heroic Leap replaces the dash. The client drives the parabolic arc; the server only has to know that this
+    // knight is AIRBORNE until the jump ends, so abyss / lava checks are suspended meanwhile (+ small latency slack).
+    p.rot = rot;
+    p.airUntil = now + s.leapDur * 1000 + 150;
+    io.to(room.code).emit('leapFx', { id: p.id, rot: r2(rot), x: r2(p.x), z: r2(p.z), dur: s.leapDur, dist: r2(s.leapDist) });
+    return;
+  }
 
   if (s.blink > 0) {
     const fx = Math.sin(rot), fz = Math.cos(rot);
@@ -712,14 +894,21 @@ function stepProjectiles(room, dt) {
 function stepHazards(room) {
   const map = room.map;
   if (!map || (map.type !== 'bridge' && map.type !== 'lava_pit')) return;
+  const now = Date.now();
   for (const p of room.players.values()) {
     if (!p.alive) continue;
+    if (now < p.airUntil) continue;            // Heroic Leap: airborne knights clear lava / gaps until they land
     const kind = hazardAt(map, p.x, p.z);
     if (!kind) continue;
     p.hp = 0;
     p.alive = false;
     p.burning = false;
+    p.mstats.environmentalDeaths++;
+    if (kind === 'lava') p.mstats.lavaDeaths++; else p.mstats.abyssDeaths++;
+    // knocked in by someone in the last few seconds? they get the kill
+    const killer = p.lastAttacker && now - p.lastAttackAt < 4000 ? p.lastAttacker : null;
     io.to(room.code).emit('fall', { t: p.id, x: r2(p.x), z: r2(p.z), k: kind });
+    recordDeath(room, p, killer, kind, p.x, p.z);
   }
 }
 
@@ -738,12 +927,16 @@ function stepFires(room, now, dt) {
     if (best > 0) {
       p.burning = true;
       const dmg = best * dt;
+      const dealt = Math.min(dmg, p.hp);
       p.hp = Math.max(0, p.hp - dmg);
+      p.mstats.damageTaken += dealt;
       const o = room.players.get(owner);
+      if (o) o.mstats.totalDamageDealt += dealt;
       if (o && o.alive && o.stats.lifesteal > 0) o.hp = Math.min(o.stats.maxHp, o.hp + dmg * o.stats.lifesteal);
       if (p.hp <= 0) {
         p.alive = false;
         io.to(room.code).emit('kill', { t: p.id, a: owner, x: r2(p.x), z: r2(p.z) });
+        recordDeath(room, p, owner, 'fire', p.x, p.z);
       }
     }
   }
@@ -822,6 +1015,15 @@ io.on('connection', (socket) => {
 
   socket.on('leaveRoom', () => removePlayer(socket));
 
+  // "Play Again / Return to Lobby" on the MVP screen. The room goes back to the lobby once everyone clicked.
+  socket.on('returnToLobby', () => {
+    const room = roomOf(socket);
+    if (!room || room.phase !== 'over') return;
+    room.returned.add(socket.id);
+    emitRoom(room);
+    checkReturn(room);
+  });
+
   // Relay of client-owned movement, with light sanity checks.
   socket.on('input', (d) => {
     const room = roomOf(socket);
@@ -843,7 +1045,7 @@ io.on('connection', (socket) => {
       return;
     }
     p.rejects = 0;
-    const c = constrain(room.map, x, z, 0.55 * p.stats.size); // walls + pillars (hazards are deliberately NOT blocked)
+    const c = constrain(room.map, x, z, 0.55 * p.stats.size, now < p.airUntil); // walls + pillars (hazards are deliberately NOT blocked; airborne = no pillars)
     p.x = c.x; p.z = c.z; p.rot = d.r;
   });
 

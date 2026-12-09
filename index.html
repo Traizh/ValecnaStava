@@ -143,6 +143,49 @@
   @keyframes floatUp { from { opacity: 1; margin-top: 0; } to { opacity: 0; margin-top: -70px; } }
 
   #mute { font-size: 16px; }
+
+  /* ---------- slow-mo finisher vignette ---------- */
+  #slowmo { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .12s ease-out; z-index: 15;
+    background: radial-gradient(ellipse at center, rgba(255,210,90,0) 38%, rgba(160,20,10,.30) 78%, rgba(40,0,0,.62) 100%); }
+  #slowmo.on { opacity: 1; }
+
+  /* ---------- end-of-match MVP summary ---------- */
+  #mvp { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 18px; overflow-y: auto;
+    background: radial-gradient(ellipse at center, rgba(14,9,6,.80), rgba(6,4,3,.95)); }
+  .mvp-inner { width: min(1020px, 100%); text-align: center; margin: auto; }
+  .mvp-crown-big { font-size: clamp(44px, 8vw, 78px); line-height: 1; filter: drop-shadow(0 6px 14px rgba(0,0,0,.8)); animation: crownDrop .8s cubic-bezier(.2,1.4,.4,1) both; }
+  #mvpTitle { margin: 4px 0 2px; font-size: clamp(28px, 5.5vw, 56px); font-weight: 900; letter-spacing: 4px; color: var(--gold);
+    text-shadow: 0 4px 0 #000, 0 0 40px rgba(217,180,90,.45); animation: crownDrop .8s .1s cubic-bezier(.2,1.4,.4,1) both; }
+  #mvpSub { margin: 0 0 22px; font-size: 12px; letter-spacing: 5px; color: #b8a77c; text-transform: uppercase; }
+  #mvpCards { display: flex; flex-wrap: wrap; gap: 18px; justify-content: center; }
+  .mvp-card { width: 300px; max-width: 100%; padding: 16px 16px 14px; text-align: left; border-radius: 12px;
+    background: linear-gradient(#2a1d13, #160e09); border: 2px solid var(--gold-dim); border-top: 6px solid var(--c);
+    box-shadow: 0 12px 34px rgba(0,0,0,.65); opacity: 0; animation: cardIn .6s ease-out forwards; }
+  .mvp-card.champ { border-color: var(--gold); box-shadow: 0 0 0 1px #000, 0 0 38px rgba(217,180,90,.38), 0 12px 34px rgba(0,0,0,.65); transform: translateY(-6px); }
+  .mvp-head { display: flex; align-items: center; gap: 8px; font-size: 21px; font-weight: 900; color: var(--parch); }
+  .mvp-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mvp-crown { font-size: 22px; }
+  .mvp-you { margin-left: auto; font-size: 10px; letter-spacing: 2px; color: var(--gold); }
+  .mvp-score { margin: 2px 0 12px; font-size: 12px; letter-spacing: 2px; color: #b8a77c; text-transform: uppercase; }
+  .mvp-score b { font-size: 22px; color: var(--gold); margin-right: 2px; }
+  .mvp-ttl { display: flex; align-items: center; gap: 12px; padding: 10px 12px; margin-bottom: 12px; border-radius: 8px;
+    background: rgba(217,180,90,.10); border: 1px solid rgba(217,180,90,.35); }
+  .mvp-ttl-ic { font-size: 34px; filter: drop-shadow(0 3px 4px #000); }
+  .mvp-ttl-name { font-size: 17px; font-weight: 900; color: var(--gold); letter-spacing: 1px; }
+  .mvp-ttl-why { font-size: 11px; color: #cdbd90; letter-spacing: .5px; margin-top: 2px; }
+  .mvp-stats { display: flex; flex-direction: column; gap: 5px; }
+  .mvp-row { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 8px; font-size: 12px; letter-spacing: 1px;
+    color: #b8a77c; border-radius: 4px; background: rgba(255,255,255,.035); }
+  .mvp-row b { font-size: 15px; color: var(--parch); }
+  .mvp-row.key { background: rgba(217,180,90,.16); outline: 1px solid rgba(217,180,90,.55); color: var(--gold); }
+  .mvp-row.key b { color: var(--gold); }
+  .mvp-actions { margin-top: 24px; display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .mvp-actions button { min-width: 230px; }
+  #mvpWait { margin-top: 12px; min-height: 18px; font-size: 13px; letter-spacing: 2px; color: #b8a77c; }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(30px) scale(.94); } to { opacity: 1; } }
+  .mvp-card.champ { animation-name: cardInChamp; }
+  @keyframes cardInChamp { from { opacity: 0; transform: translateY(30px) scale(.94); } to { opacity: 1; transform: translateY(-6px); } }
+  @keyframes crownDrop { from { opacity: 0; transform: translateY(-30px) scale(1.4); } to { opacity: 1; transform: none; } }
 </style>
 </head>
 <body>
@@ -166,7 +209,7 @@
     <button id="btnJoin" style="flex:0 0 120px">Join</button>
   </div>
   <div id="menuErr" class="err"></div>
-  <div class="hint">First to <b>5</b> round wins takes the crown.<br>Round losers choose a power-up — the winner gets nothing.</div>
+  <div class="hint">First to <b>5</b> round wins takes the crown.<br>Round losers choose a power-up — the winner gets nothing.<br>Every round is a new arena — and the map decides which cards shine.</div>
 </div>
 
 <!-- ============ LOBBY ============ -->
@@ -193,11 +236,12 @@
   </div>
   <div id="hudBottom">
     <div class="cd"><div class="lbl"><span>SLASH</span><span>SPACE / LMB</span></div><div class="bar"><i id="cdAttack"></i></div></div>
-    <div class="cd"><div class="lbl"><span>DASH</span><span>SHIFT / RMB</span></div><div class="bar"><i id="cdDash"></i></div></div>
+    <div class="cd"><div class="lbl"><span id="dashLbl">DASH</span><span>SHIFT / RMB</span></div><div class="bar"><i id="cdDash"></i></div></div>
   </div>
   <div id="controls"><b>WASD / Arrows</b> move &nbsp;·&nbsp; <b>Space / Left Click</b> slash &nbsp;·&nbsp; <b>Shift / Right Click</b> dash &nbsp;·&nbsp; <b>M</b> mute</div>
 </div>
 
+<div id="slowmo"></div>
 <div id="banner" class="hidden"></div>
 
 <!-- Round result + upgrade picker + match over -->
@@ -207,6 +251,21 @@
   <div id="timerWrap"><div id="timerBar"></div></div>
   <div id="cards"></div>
   <div id="waiting"></div>
+</div>
+
+<!-- End-of-match Victory & MVP summary -->
+<div id="mvp" class="hidden">
+  <div class="mvp-inner">
+    <div class="mvp-crown-big">👑</div>
+    <div id="mvpTitle"></div>
+    <p id="mvpSub">Iron Crown Arena · Match Summary</p>
+    <div id="mvpCards"></div>
+    <div class="mvp-actions">
+      <button id="btnPlayAgain">Play Again · Return to Lobby</button>
+      <button id="btnMvpLeave" class="ghost">Leave Room</button>
+    </div>
+    <div id="mvpWait"></div>
+  </div>
 </div>
 
 <div id="toast" class="hidden"></div>

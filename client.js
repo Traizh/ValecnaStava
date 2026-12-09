@@ -12,6 +12,8 @@ const SLOT_NAME = ['Blue', 'Red', 'Green'];
 const ARENA_R = 13;
 const NET_HZ = 25;
 const DASH_TIME = 0.16;
+const LEAP_PEAK = 2.6;        // Heroic Leap: apex height of the jump arc
+const SLOWMO_SCALE = 0.25;    // time scale during the round finisher
 
 const C = { WIN_SCORE: 5, ARC_HALF: 1.1, DASH_DIST: 4.4 };
 let UPG = [];
@@ -127,6 +129,27 @@ const Sfx = (() => {
       }
       tone({ f0: 130, f1: 55, dur: 0.9, type: 'sawtooth', vol: 0.12 });
       tone({ f0: 70, f1: 45, dur: 1.2, type: 'sine', vol: 0.18, delay: 0.1 });
+    },
+    // Heroic Leap: rising whoosh on take-off, heavy thud on landing.
+    leap() {
+      noise({ dur: 0.45, f0: 300, f1: 2400, q: 0.7, vol: 0.3 });
+      tone({ f0: 180, f1: 520, dur: 0.3, type: 'triangle', vol: 0.1 });
+    },
+    land() {
+      tone({ f0: 120, f1: 42, dur: 0.3, type: 'sine', vol: 0.32 });
+      noise({ dur: 0.2, f0: 900, f1: 120, type: 'lowpass', vol: 0.3 });
+    },
+    // Slow-mo finisher: a deep, resonant bass impact + gong (inharmonic partials, long decay) + metallic shimmer.
+    gong() {
+      if (!ctx || muted) return;
+      tone({ f0: 95, f1: 34, dur: 1.9, type: 'sine', vol: 0.55 });                 // sub-bass impact
+      noise({ dur: 0.45, f0: 500, f1: 45, type: 'lowpass', q: 0.8, vol: 0.55 });  // thump
+      [[55, 0.30, 3.4], [82.4, 0.20, 3.0], [110.5, 0.16, 2.8], [164.8, 0.10, 2.3], [247.5, 0.07, 1.8], [331, 0.05, 1.4]]
+        .forEach(([f, v, d], i) => {
+          tone({ f0: f * 1.004, dur: d, type: 'sine', vol: v, delay: 0.02 + i * 0.012 });
+          tone({ f0: f * 0.996, dur: d * 0.9, type: 'sine', vol: v * 0.7, delay: 0.03 + i * 0.012 });   // slight detune = beating "wobble"
+        });
+      noise({ dur: 2.0, f0: 3800, f1: 1800, type: 'bandpass', q: 4, vol: 0.07, delay: 0.05 });
     },
   };
 })();
@@ -578,7 +601,7 @@ function updateArena(t, dt) {
 }
 
 /** Mirror of the server's constrain(): walls + pillars. Hazards (abyss / lava) are deliberately NOT blocked. */
-function constrainPos(map, x, z, r) {
+function constrainPos(map, x, z, r, air) {
   if (!map) {
     const m = Math.hypot(x, z), maxR = ARENA_R - 0.5;
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
@@ -592,6 +615,7 @@ function constrainPos(map, x, z, r) {
   }
   const lim = map.half - 0.5, min = map.pillarR + r;
   x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+  if (air) return { x, z };   // Heroic Leap: sail over the pillars
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
     for (const p of map.pillars) {
@@ -747,10 +771,51 @@ class Knight {
     this.fallKind = null; this.fallT = 0; this.fallY = 0; this.fallVy = 0;
     this.isLocal = false;
     this.swordPivot.rotation.set(-1.0, -0.2, 0);
+    this.air = null;        // Heroic Leap airtime state { t, dur }
+    this.launch = null;     // finisher launch (slow-mo knock-away) { x,y,z,vx,vy,vz,rot,spin }
+    this.anchorN = 0; this.anchorFx = null;
   }
   setInfo(p) { this.name = p.name; this.dirty = true; }
   setStats(st) {
     this.maxHp = st.maxHp; this.targetSize = st.size; this.targetSword = st.swordScale; this.dirty = true;
+    this.setAnchor(st.anchor || 0);
+  }
+  /** Heavy Anchor: dark iron shackles around the ankles, orbiting weights and a faint black aura. */
+  setAnchor(n) {
+    if (n === this.anchorN) return;
+    this.anchorN = n;
+    if (this.anchorFx) {
+      this.group.remove(this.anchorFx.g);
+      this.anchorFx.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+      this.anchorFx = null;
+    }
+    if (!n) return;
+    const g = new THREE.Group();
+    const iron = new THREE.MeshStandardMaterial({ color: 0x16181d, metalness: 0.9, roughness: 0.38 });
+    const rim = 0.78 + 0.07 * Math.min(n, 4);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(rim, 0.09, 8, 24), iron);
+    ring.rotation.x = Math.PI / 2; ring.position.y = 0.14;
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(rim * 0.86, 0.06, 8, 24), iron);
+    ring2.rotation.x = Math.PI / 2; ring2.position.y = 0.46;
+    const weights = new THREE.Group();
+    for (let i = 0; i < 3; i++) {
+      const w = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.3, 0.26), iron);
+      const a = (i / 3) * Math.PI * 2;
+      w.position.set(Math.cos(a) * rim, 0.3, Math.sin(a) * rim);
+      w.rotation.set(0.5, a, 0.3);
+      weights.add(w);
+    }
+    const auraMat = new THREE.MeshBasicMaterial({ color: 0x07080c, transparent: true, opacity: 0.17, depthWrite: false });
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.15, 16, 12), auraMat);
+    aura.position.y = 1.05; aura.scale.set(1, 1.3, 1);
+    g.add(ring, ring2, weights, aura);
+    this.group.add(g);
+    this.anchorFx = { g, weights, aura, auraMat, ring, ring2 };
+  }
+  startLeap(dur) { this.air = { t: 0, dur: Math.max(0.2, dur || 0.7) }; this.slashT = -1; }
+  /** Finisher: knock the defeated knight away (dir = unit vector, pos = world position, runs on slowed-down time). */
+  launchNow(lx, lz) {
+    this.launch = { x: 0, y: 0, z: 0, vx: lx * 24, vy: 16, vz: lz * 24, rot: 0, spin: 9 };
   }
   setHp(h) { if (h !== this.hp) { this.hp = h; this.dirty = true; } }
   snapTo(x, z, rot) {
@@ -760,12 +825,14 @@ class Knight {
   }
   startFall(kind) {
     if (this.fallKind) return;
+    this.air = null; this.launch = null;
     this.fallKind = kind; this.fallT = 0; this.fallY = 0; this.fallVy = kind === 'abyss' ? -1 : 0;
   }
   resetFall() {
     this.fallKind = null; this.fallT = 0; this.fallY = 0; this.fallVy = 0;
     this.group.visible = true;
     this.group.rotation.z = 0;
+    this.launch = null; this.air = null;
   }
   updateFall(dt) {
     const g = this.group;
@@ -826,11 +893,39 @@ class Knight {
     this.fall = lerp(this.fall, this.alive ? 0 : 1, 1 - Math.exp(-dt * 7));
     if (this.fallKind) { this.updateFall(dt); return; }
 
-    this.group.position.set(this.pos.x, 0.32 * this.fall * this.size, this.pos.z);
+    // Heroic Leap: parabolic jump arc on the Y axis
+    let ay = 0, lean = 0;
+    if (this.air) {
+      this.air.t += dt;
+      const p = clamp(this.air.t / this.air.dur, 0, 1);
+      ay = 4 * LEAP_PEAK * p * (1 - p);
+      lean = 0.5 * (1 - 2 * p);
+      if (Math.random() < 0.8) emit(this.pos.x + rand(-0.3, 0.3), ay + 0.2, this.pos.z + rand(-0.3, 0.3), rand(-0.6, 0.6), rand(-0.5, 0.8), rand(-0.6, 0.6), 0xe6edf5, 0.4, 1);
+      if (p >= 1) { this.air = null; ay = 0; leapLand(this); }
+    }
+    // Finisher launch (physically integrated on the slowed-down clock)
+    let lx = 0, ly = 0, lz = 0;
+    const ln = this.launch;
+    if (ln) {
+      ln.vy -= 16 * dt;
+      ln.x += ln.vx * dt; ln.y += ln.vy * dt; ln.z += ln.vz * dt;
+      if (ln.y < 0) { ln.y = 0; ln.vy *= -0.35; ln.vx *= 0.6; ln.vz *= 0.6; ln.spin *= 0.5; if (Math.abs(ln.vy) < 1.2) ln.vy = 0; }
+      ln.rot += ln.spin * dt;
+      lx = ln.x; ly = ln.y; lz = ln.z;
+      if (Math.random() < 0.7) emit(this.pos.x + lx, ly + 1, this.pos.z + lz, rand(-1, 1), rand(0, 2), rand(-1, 1), Math.random() < 0.5 ? 0xffc040 : 0xff4a30, 0.5, 4);
+    }
+    this.group.position.set(this.pos.x + lx, 0.32 * this.fall * this.size + ay + ly, this.pos.z + lz);
     this.group.scale.setScalar(this.size);
     this.group.rotation.y = this.rot;
-    this.group.rotation.x = -this.fall * 1.45;
+    this.group.rotation.x = -this.fall * 1.45 + lean;
+    this.group.rotation.z = ln ? ln.rot : 0;
     this.sword.scale.setScalar(this.swordScale);
+    if (this.anchorFx) {
+      const t = performance.now() * 0.001, a = this.anchorFx;
+      a.weights.rotation.y = -t * 0.9;
+      a.auraMat.opacity = 0.15 + Math.sin(t * 2.2) * 0.04;
+      a.ring.rotation.z = Math.sin(t * 1.3) * 0.04;
+    }
 
     // walk cycle
     const mv = clamp(this.spd / 4, 0, 1.4) * (this.alive ? 1 : 0);
@@ -887,7 +982,7 @@ function ensureArcGeo() {
   arcGeo.copy(a); arcEdgeGeo.copy(b);
 }
 
-function addArc(x, z, rot, reach, slot, dur) {
+function addArc(x, z, rot, reach, slot, dur, gust = 0) {
   const grp = new THREE.Group();
   const col = new THREE.Color(SLOT_HEX[slot]).lerp(new THREE.Color(0xffffff), 0.55);
   const mk = (geo, op) => new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
@@ -895,6 +990,17 @@ function addArc(x, z, rot, reach, slot, dur) {
   }));
   const m1 = mk(arcGeo, 0.55), m2 = mk(arcEdgeGeo, 0.95);
   grp.add(m1, m2);
+  // Gust Slash: two pale, counter-rotating wind ribbons around the normal arc
+  const wind = [];
+  if (gust > 0) {
+    [0.8, 1.14].forEach((sc, i) => {
+      const w = new THREE.Mesh(arcEdgeGeo, new THREE.MeshBasicMaterial({
+        color: i ? 0xbff5e0 : 0xe8fff8, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+      }));
+      w.scale.set(sc, 1, sc); w.position.y = i ? 0.22 : -0.18;
+      grp.add(w); wind.push({ w, dir: i ? -1 : 1 });
+    });
+  }
   grp.position.set(x, 0.9, z);
   grp.scale.set(reach, 1, reach);
   scene.add(grp);
@@ -908,14 +1014,25 @@ function addArc(x, z, rot, reach, slot, dur) {
       grp.rotation.y = base - 0.7 + 1.4 * k;
       m1.material.opacity = 0.55 * (1 - k);
       m2.material.opacity = 0.95 * (1 - k);
+      wind.forEach(({ w, dir }) => { w.rotation.y = dir * k * 1.1; w.material.opacity = 0.75 * (1 - k) * Math.min(1, k * 7); });
       return this.life > 0;
     },
-    dispose() { scene.remove(grp); m1.material.dispose(); m2.material.dispose(); },
+    dispose() { scene.remove(grp); m1.material.dispose(); m2.material.dispose(); wind.forEach(({ w }) => w.material.dispose()); },
   });
   // sparks along the arc edge
   for (let i = 0; i < 6; i++) {
     const a = rot + rand(-C.ARC_HALF, C.ARC_HALF);
     emit(x + Math.sin(a) * reach, 0.9, z + Math.cos(a) * reach, Math.sin(a) * 2, rand(0.5, 2), Math.cos(a) * 2, 0xffe6a8, 0.35);
+  }
+  // wind swirl: air streaks spiralling tangentially around the knight
+  if (gust > 0) {
+    for (let i = 0; i < 10 + gust * 6; i++) {
+      const a = rot + rand(-C.ARC_HALF, C.ARC_HALF), rr = reach * rand(0.45, 1.05);
+      const tx = Math.cos(a), tz = -Math.sin(a);   // tangent direction
+      emit(x + Math.sin(a) * rr, rand(0.4, 1.6), z + Math.cos(a) * rr,
+        tx * rand(3, 6) + Math.sin(a) * 2.5, rand(0.2, 1.4), tz * rand(3, 6) + Math.cos(a) * 2.5,
+        Math.random() < 0.5 ? 0xe8fff6 : 0x9fe8d0, rand(0.35, 0.6), 0.6);
+    }
   }
 }
 
@@ -975,8 +1092,12 @@ const S = {
   map: null,           // active arena layout (sent by the server every round)
   cards: {},          // HUD card refs by player id
   picked: false,
+  timeScale: 1,       // global simulation speed (slow-mo finisher)
+  slow: null,         // { until, scale } while the finisher slow-mo runs
+  finisher: null,     // { x, z } camera focus during the finisher
+  zoom: 1,            // camera distance multiplier (smoothed)
 };
-const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, dashT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
+const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
 const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
@@ -1002,9 +1123,11 @@ socket.on('room', (r) => {
   syncKnights();
   if (r.inMatch) {
     if (S.mode !== 'match') setMode('match');
+    if (S.phase === 'over') updateMvpWait();
   } else {
     S.phase = 'lobby';
     setMode('lobby');
+    endFinisher();
     hideOverlay(); hideBanner();
     S.map = null;
     if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
@@ -1023,6 +1146,7 @@ socket.on('toast', (m) => toast(m));
 socket.on('roundStart', (d) => {
   S.phase = 'countdown';
   S.picked = false;
+  endFinisher();
   hideOverlay();
   clearWorldFx();
   const r = S.room;
@@ -1041,7 +1165,7 @@ socket.on('roundStart', (d) => {
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
       k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot);
-      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.dashT = 0; L.nextSlash = L.nextDash = 0; }
+      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.dashT = 0; L.leapT = 0; L.nextSlash = L.nextDash = 0; }
     });
   }
   $('roundNum').textContent = d.round;
@@ -1064,6 +1188,7 @@ socket.on('fight', () => {
 socket.on('roundOver', (d) => {
   S.phase = 'upgrade';
   S.picked = false;
+  endFinisher();
   hideBanner();
   S.mouse.down = false;
   const iWon = d.winnerId === S.me;
@@ -1111,14 +1236,12 @@ socket.on('offers', (d) => {
 socket.on('matchOver', (d) => {
   S.phase = 'over';
   hideBanner();
+  endFinisher();
   const iWon = d.winnerId === S.me;
   if (iWon) Sfx.win(); else Sfx.lose();
-  $('ovTitle').textContent = iWon ? '👑 VICTORY! 👑' : `👑 ${d.winnerName} wins the match!`;
-  $('ovSub').textContent = 'Returning to the lobby...';
-  $('cards').innerHTML = '';
-  $('waiting').textContent = '';
-  $('timerWrap').classList.add('hidden');
-  $('overlay').classList.remove('hidden');
+  $('overlay').classList.add('hidden');
+  renderMvp(d);
+  $('mvp').classList.remove('hidden');
 });
 
 socket.on('state', (m) => {
@@ -1172,7 +1295,7 @@ socket.on('slashFx', (d) => {
   if (d.id === S.me) return; // already played locally (prediction)
   k.targetRot = d.rot;
   k.startSlash(d.cd);
-  addArc(k.pos.x, k.pos.z, d.rot, d.reach, k.slot, clamp(d.cd * 0.7, 0.12, 0.26) + 0.05);
+  addArc(k.pos.x, k.pos.z, d.rot, d.reach, k.slot, clamp(d.cd * 0.7, 0.12, 0.26) + 0.05, d.gust || 0);
   Sfx.slash();
   const sp = S.room && S.room.players.find((q) => q.id === d.id);
   if (sp && sp.stats.shock > 0) Sfx.shock();
@@ -1195,6 +1318,38 @@ socket.on('blink', (d) => {
   if (d.id === S.me) { L.x = d.ex; L.z = d.ez; L.dashT = 0; }
   else if (k) k.snapTo(d.ex, d.ez);
   Sfx.blink();
+});
+
+// Heroic Leap: another knight takes off (our own leap is predicted locally in tryDash).
+socket.on('leapFx', (d) => {
+  if (d.id === S.me) return;
+  const k = S.knights.get(d.id);
+  if (k) { k.startLeap(d.dur); dashDust(k.pos.x, k.pos.z, d.rot); }
+  Sfx.leap();
+});
+
+// Slow-mo finisher: the round was just decided. ~0.6 s of bullet-time, then the server sends roundOver / matchOver.
+socket.on('roundFinisher', (d) => {
+  S.phase = 'finisher';
+  S.mouse.down = false;
+  hideBanner();
+  const now = performance.now();
+  S.slow = { until: now + (d.duration || 0.6) * 1000, scale: SLOWMO_SCALE };
+  S.finisher = { x: d.x, z: d.z };
+  $('slowmo').classList.add('on');
+  // golden + red spark burst at the point of impact
+  burst(d.x, 1.3, d.z, 0xffd24a, 70, 11, 8, 1.3);
+  burst(d.x, 1.3, d.z, 0xff3a2a, 50, 9, 7, 1.2);
+  burst(d.x, 1.3, d.z, 0xffffff, 16, 7, 6, 0.8);
+  const v = S.knights.get(d.victimId);
+  if (v) {
+    if (d.kind === 'abyss') { if (v.fallKind) v.fallVy = 9; }             // tossed upward before the plunge
+    else if (d.kind === 'lava') burst(d.x, 0.4, d.z, 0xff6a1a, 30, 6, 10, 1.1);
+    else v.launchNow(d.lx, d.lz);                                          // knocked away in slow motion
+  }
+  Sfx.gong();
+  S.shake = Math.max(S.shake, 1.7);
+  showBanner('FINISH!', true);
 });
 
 socket.on('hit', (h) => {
@@ -1288,6 +1443,16 @@ function clearWorldFx() {
   fireMeshes.clear();
 }
 
+/** Heroic Leap touchdown: dust ring + thud. */
+function leapLand(k) {
+  for (let i = 0; i < 18; i++) {
+    const a = Math.random() * TAU, sp = rand(2, 5);
+    emit(k.pos.x + Math.sin(a) * 0.4, 0.15, k.pos.z + Math.cos(a) * 0.4, Math.sin(a) * sp, rand(0.4, 1.8), Math.cos(a) * sp, 0xb7a98a, 0.5);
+  }
+  Sfx.land();
+  if (k.isLocal) S.shake = Math.max(S.shake, 0.35);
+}
+
 function dashDust(x, z, rot) {
   for (let i = 0; i < 14; i++) {
     emit(x + rand(-0.3, 0.3), 0.2, z + rand(-0.3, 0.3), -Math.sin(rot) * rand(1, 4) + rand(-1, 1), rand(0.3, 1.6), -Math.cos(rot) * rand(1, 4) + rand(-1, 1), 0xb7a98a, 0.5);
@@ -1312,6 +1477,7 @@ function resetToMenu() {
   S.map = null;
   if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
   clearWorldFx();
+  endFinisher();
   hideOverlay(); hideBanner();
   setMode('menu');
 }
@@ -1331,7 +1497,7 @@ function showBanner(txt, pop) {
   if (pop) { void b.offsetWidth; b.classList.add('pop'); }
 }
 function hideBanner() { $('banner').classList.add('hidden'); }
-function hideOverlay() { $('overlay').classList.add('hidden'); }
+function hideOverlay() { $('overlay').classList.add('hidden'); $('mvp').classList.add('hidden'); }
 
 const MAP_HINTS = {
   bridge: 'Knock your foes off the edge — a fall is fatal',
@@ -1448,6 +1614,93 @@ function updateCardHp(c, k) {
   c.el.classList.toggle('dead', !k.alive);
 }
 
+/* ---- slow-mo finisher end ---- */
+function endFinisher() {
+  S.slow = null;
+  S.finisher = null;
+  const v = $('slowmo');
+  if (v) v.classList.remove('on');
+  if (S.phase === 'finisher') hideBanner();
+}
+
+/* ---- End-of-match MVP screen ---- */
+// Which stat is "the" highlight for each title (gets a gold outline on the card).
+const TITLE_KEY = {
+  'The Butcher': 'totalDamageDealt', 'Lava King': 'environmentalDeaths', 'Abyss Walker': 'environmentalDeaths',
+  'Unkillable Cockroach': 'hitsSurvived', 'Wind Dancer': 'dashesUsed',
+};
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function renderMvp(d) {
+  const iWon = d.winnerId === S.me;
+  $('mvpTitle').textContent = iWon ? 'VICTORY!' : `${d.winnerName} takes the crown!`;
+  const wrap = $('mvpCards');
+  wrap.innerHTML = '';
+  (d.summary || []).forEach((p, i) => {
+    const champ = p.id === d.winnerId;
+    const card = el('div', `mvp-card${champ ? ' champ' : ''}`);
+    card.style.setProperty('--c', SLOT_CSS[p.slot] || '#999');
+    card.style.animationDelay = `${0.1 + i * 0.16}s`;
+
+    const head = el('div', 'mvp-head');
+    if (champ) head.appendChild(el('span', 'mvp-crown', '👑'));
+    const nm = el('span', 'mvp-name', p.name);
+    head.appendChild(nm);
+    if (p.id === S.me) head.appendChild(el('span', 'mvp-you', 'YOU'));
+    card.appendChild(head);
+
+    const score = el('div', 'mvp-score');
+    score.appendChild(el('b', '', String(p.score)));
+    score.appendChild(document.createTextNode(p.score === 1 ? ' round win' : ' round wins'));
+    card.appendChild(score);
+
+    const ttl = el('div', 'mvp-ttl');
+    ttl.appendChild(el('span', 'mvp-ttl-ic', p.icon));
+    const tt = el('div', 'mvp-ttl-tx');
+    tt.appendChild(el('div', 'mvp-ttl-name', p.title));
+    tt.appendChild(el('div', 'mvp-ttl-why', p.why));
+    ttl.appendChild(tt);
+    card.appendChild(ttl);
+
+    const st = p.stats || {};
+    const key = TITLE_KEY[p.title];
+    const rows = [
+      ['totalDamageDealt', 'Damage dealt', String(st.totalDamageDealt || 0)],
+      ['hitsSurvived', 'Hits survived', String(st.hitsSurvived || 0)],
+      ['kills', 'Kills', String(st.kills || 0)],
+      ['environmentalDeaths', 'Lava / abyss falls', `${st.lavaDeaths || 0} / ${st.abyssDeaths || 0}`],
+      ['dashesUsed', 'Dashes & leaps', String(st.dashesUsed || 0)],
+    ];
+    const list = el('div', 'mvp-stats');
+    rows.forEach(([k, label, val]) => {
+      const row = el('div', `mvp-row${k === key ? ' key' : ''}`);
+      row.appendChild(el('span', '', label));
+      row.appendChild(el('b', '', val));
+      list.appendChild(row);
+    });
+    card.appendChild(list);
+    wrap.appendChild(card);
+  });
+  const btn = $('btnPlayAgain');
+  btn.disabled = false;
+  btn.textContent = 'Play Again · Return to Lobby';
+  $('mvpWait').textContent = '';
+  updateMvpWait();
+}
+function updateMvpWait() {
+  const r = S.room;
+  if (!r || $('mvp').classList.contains('hidden')) return;
+  const n = r.returned ? r.returned.length : 0;
+  const mine = r.returned && r.returned.includes(S.me);
+  $('mvpWait').textContent = mine
+    ? `Waiting for the other knights… (${n}/${r.players.length} ready)`
+    : (n ? `${n}/${r.players.length} knights ready for the next match` : '');
+}
+
 /* ---- menu / lobby buttons ---- */
 const nameInput = $('name');
 nameInput.value = tryStore('ica_name') || '';
@@ -1478,6 +1731,13 @@ $('code').addEventListener('input', (e) => { e.target.value = e.target.value.toU
 $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnJoin').click(); });
 nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') ($('code').value ? $('btnJoin') : $('btnCreate')).click(); });
 
+$('btnPlayAgain').onclick = () => {
+  Sfx.click();
+  $('btnPlayAgain').disabled = true;
+  $('btnPlayAgain').textContent = 'Ready!';
+  socket.emit('returnToLobby');
+};
+$('btnMvpLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnStart').onclick = () => { Sfx.click(); socket.emit('startMatch'); };
 $('btnLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnLeaveMatch').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
@@ -1565,7 +1825,7 @@ function trySlash(fromMouse) {
   if (fromMouse && S.mouseWorld) L.rot = mouseAngle();
   k.rot = L.rot;
   k.startSlash(st.attackCd);
-  addArc(L.x, L.z, L.rot, st.reach, k.slot, clamp(st.attackCd * 0.7, 0.12, 0.26) + 0.05);
+  addArc(L.x, L.z, L.rot, st.reach, k.slot, clamp(st.attackCd * 0.7, 0.12, 0.26) + 0.05, st.gust || 0);
   Sfx.slash();
   if (st.shock > 0) Sfx.shock();
   socket.emit('slash', { r: L.rot });
@@ -1574,7 +1834,7 @@ function trySlash(fromMouse) {
 function tryDash(angle) {
   if (!canAct()) return;
   const now = performance.now();
-  if (now < L.nextDash || L.dashT > 0) return;
+  if (now < L.nextDash || L.dashT > 0 || L.leapT > 0) return;
   const st = S.stats;
   L.nextDash = now + st.dashCd * 1000;
   let a = angle;
@@ -1582,7 +1842,15 @@ function tryDash(angle) {
     const mv = moveVector();
     a = mv.len > 0 ? Math.atan2(mv.x, mv.z) : L.rot;
   }
-  if (st.blink > 0) {
+  if (st.leap > 0) {
+    // Heroic Leap: parabolic jump forward. Airborne = safe from lava / abyss until we land (server mirrors this).
+    L.leapT = st.leapDur; L.dx = Math.sin(a); L.dz = Math.cos(a);
+    const k = localKnight();
+    if (k) { k.rot = a; L.rot = a; k.startLeap(st.leapDur); }
+    dashDust(L.x, L.z, a);
+    Sfx.leap();
+    socket.emit('dash', { r: a });
+  } else if (st.blink > 0) {
     socket.emit('dash', { r: a });          // server teleports us and lays the fire trail
   } else {
     L.dashT = DASH_TIME; L.dx = Math.sin(a); L.dz = Math.cos(a);
@@ -1620,7 +1888,11 @@ function updateLocal(dt, nowMs) {
   if (S.keys.Space || S.mouse.down) trySlash(S.mouse.down);
 
   let vx, vz;
-  if (L.dashT > 0) {
+  if (L.leapT > 0) {
+    L.leapT -= dt;                                  // Heroic Leap: committed straight-line flight (steering locked)
+    const sp = st.leapDist / st.leapDur;
+    vx = L.dx * sp; vz = L.dz * sp;
+  } else if (L.dashT > 0) {
     L.dashT -= dt;
     const sp = C.DASH_DIST / DASH_TIME;
     vx = L.dx * sp; vz = L.dz * sp;
@@ -1632,15 +1904,16 @@ function updateLocal(dt, nowMs) {
   L.x += (vx + L.kx) * dt;
   L.z += (vz + L.kz) * dt;
 
-  // soft collision with other knights
+  // soft collision with other knights (airborne = we fly over them)
   const rs = 0.55 * k.size;
+  const airborne = L.leapT > 0;
   for (const [id, o] of S.knights) {
-    if (id === S.me || !o.alive) continue;
+    if (airborne || id === S.me || !o.alive) continue;
     const dx = L.x - o.pos.x, dz = L.z - o.pos.z;
     const d = Math.hypot(dx, dz), min = rs + 0.55 * o.size;
     if (d < min && d > 0.0001) { L.x += (dx / d) * (min - d); L.z += (dz / d) * (min - d); }
   }
-  const cc = constrainPos(S.map, L.x, L.z, rs); // walls + pillars; the bridge edge and the lava are NOT blocked
+  const cc = constrainPos(S.map, L.x, L.z, rs, airborne); // walls + pillars; the bridge edge and the lava are NOT blocked
   L.x = cc.x; L.z = cc.z;
 
   k.pos.set(L.x, 0, L.z);
@@ -1672,10 +1945,13 @@ function updateCamera(dt) {
   const aspect = camera.aspect;
   const k = Math.max(1, 1.5 / aspect);
   let tx = 0, tz = 0;
+  const fin = S.finisher;
+  S.zoom = lerp(S.zoom, fin ? 0.66 : 1, 1 - Math.exp(-dt * (fin ? 7 : 4)));   // finisher: smooth zoom towards the clash
   if (S.mode === 'match') {
     const lk = localKnight();
-    if (lk) { tx = lk.pos.x * 0.25; tz = lk.pos.z * 0.25; }
-    camPos.lerp(new THREE.Vector3(tx, 25 * k, 21 * k + tz), 1 - Math.exp(-dt * 4));
+    if (fin) { tx = fin.x * 0.9; tz = fin.z * 0.9; }
+    else if (lk) { tx = lk.pos.x * 0.25; tz = lk.pos.z * 0.25; }
+    camPos.lerp(new THREE.Vector3(tx, 25 * k * S.zoom, 21 * k * S.zoom + tz), 1 - Math.exp(-dt * (fin ? 7 : 4)));
   } else {
     // slow cinematic orbit behind the menu / lobby
     const a = S.time * 0.12;
@@ -1717,6 +1993,7 @@ function updateHudDynamic(nowMs) {
   const a = clamp(1 - (L.nextSlash - nowMs) / (S.stats.attackCd * 1000), 0, 1);
   const d = clamp(1 - (L.nextDash - nowMs) / (S.stats.dashCd * 1000), 0, 1);
   const ca = $('cdAttack'), cd = $('cdDash');
+  $('dashLbl').textContent = S.stats.leap > 0 ? 'LEAP' : 'DASH';
   ca.style.width = `${a * 100}%`; ca.classList.toggle('cool', a < 1);
   cd.style.width = `${d * 100}%`; cd.classList.toggle('cool', d < 1);
   if (!$('overlay').classList.contains('hidden') && !$('timerWrap').classList.contains('hidden')) {
@@ -1728,15 +2005,20 @@ function updateHudDynamic(nowMs) {
 let last = performance.now();
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const rdt = Math.min(0.05, (now - last) / 1000);   // real frame time (camera, UI)
   last = now;
+  if (S.slow && now >= S.slow.until) endFinisher();
+  const wantScale = S.slow ? S.slow.scale : 1;        // bullet-time: ease quickly into ~0.25x, ease back out afterwards
+  S.timeScale = lerp(S.timeScale, wantScale, 1 - Math.exp(-rdt * (wantScale < 1 ? 45 : 10)));
+  if (Math.abs(S.timeScale - 1) < 0.01) S.timeScale = 1;
+  const dt = rdt * S.timeScale;                       // game time: knights, particles, fx, arena
   S.time += dt;
   updateLocal(dt, now);
   S.knights.forEach((k) => k.update(dt));
   updateFx(dt);
   updateParticles(dt);
   updateArena(S.time, dt);
-  updateCamera(dt);
+  updateCamera(rdt);
   updateHudDynamic(now);
   renderer.render(scene, camera);
 }
