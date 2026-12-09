@@ -107,6 +107,27 @@ const Sfx = (() => {
     win() { [523, 659, 784, 1047].forEach((f, i) => tone({ f0: f, dur: 0.3, type: 'triangle', vol: 0.25, delay: i * 0.12 })); },
     lose() { [392, 330, 262, 196].forEach((f, i) => tone({ f0: f, dur: 0.34, type: 'sawtooth', vol: 0.1, delay: i * 0.14 })); },
     click() { tone({ f0: 700, f1: 500, dur: 0.06, type: 'square', vol: 0.08 }); },
+    clink() {
+      tone({ f0: 1900, f1: 950, dur: 0.09, type: 'square', vol: 0.07 });
+      noise({ dur: 0.12, f0: 3500, f1: 900, type: 'bandpass', q: 2, vol: 0.18 });
+    },
+    // Ring-out: long descending wail + wind, then a faint, distant thud far below.
+    fall() {
+      tone({ f0: 760, f1: 70, dur: 1.15, type: 'sine', vol: 0.22 });
+      tone({ f0: 520, f1: 55, dur: 1.15, type: 'triangle', vol: 0.12, delay: 0.05 });
+      noise({ dur: 1.1, f0: 2600, f1: 160, type: 'lowpass', q: 0.6, vol: 0.4 });
+      tone({ f0: 95, f1: 32, dur: 0.55, type: 'sine', vol: 0.3, delay: 1.25 });
+      noise({ dur: 0.4, f0: 500, f1: 60, type: 'lowpass', vol: 0.2, delay: 1.25 });
+    },
+    // Lava: hiss + crackling pops + low bubbling.
+    sizzle() {
+      noise({ dur: 1.6, f0: 6500, f1: 3200, type: 'highpass', q: 0.6, vol: 0.32 });
+      for (let i = 0; i < 12; i++) {
+        noise({ dur: 0.07 + Math.random() * 0.06, f0: 2000 + Math.random() * 5000, f1: 900 + Math.random() * 2500, type: 'bandpass', q: 3, vol: 0.2, delay: i * 0.1 + Math.random() * 0.06 });
+      }
+      tone({ f0: 130, f1: 55, dur: 0.9, type: 'sawtooth', vol: 0.12 });
+      tone({ f0: 70, f1: 45, dur: 1.2, type: 'sine', vol: 0.18, delay: 0.1 });
+    },
   };
 })();
 ['pointerdown', 'keydown'].forEach((ev) => window.addEventListener(ev, () => Sfx.init(), { passive: true }));
@@ -127,17 +148,18 @@ scene.fog = new THREE.Fog(0x0e0a08, 48, 120);
 const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 300);
 
 /* ---- lights ---- */
-scene.add(new THREE.HemisphereLight(0x8c97c4, 0x3a2a20, 0.6));
+const hemi = new THREE.HemisphereLight(0x8c97c4, 0x3a2a20, 0.6);
+scene.add(hemi);
 const key = new THREE.DirectionalLight(0xffc98f, 0.75);
 key.position.set(-10, 26, 12);
 key.castShadow = true;
 key.shadow.mapSize.set(2048, 2048);
-Object.assign(key.shadow.camera, { left: -20, right: 20, top: 20, bottom: -20, near: 1, far: 70 });
+Object.assign(key.shadow.camera, { left: -22, right: 22, top: 22, bottom: -22, near: 1, far: 70 });
 key.shadow.bias = -0.0006;
 scene.add(key);
 
-/* ---- procedural stone texture ---- */
-function makeStoneTexture(repeat) {
+/* ---- procedural textures ---- */
+function makeStoneTexture(repeatX, repeatZ = repeatX) {
   const c = document.createElement('canvas');
   c.width = c.height = 512;
   const g = c.getContext('2d');
@@ -157,81 +179,174 @@ function makeStoneTexture(repeat) {
   }
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(repeat, repeat);
+  t.repeat.set(repeatX, repeatZ);
   t.anisotropy = 4;
   return t;
 }
+// Textures are cached across rounds (re-used by every rebuilt arena, never disposed).
+const texCache = {};
+function stoneTex(rx, rz = rx) {
+  const k = `${rx.toFixed(2)}x${rz.toFixed(2)}`;
+  return texCache[k] || (texCache[k] = makeStoneTexture(rx, rz));
+}
+function lavaTexture() {
+  if (texCache.lava) return texCache.lava;
+  const S2 = 256, c = document.createElement('canvas');
+  c.width = c.height = S2;
+  const g = c.getContext('2d');
+  g.fillStyle = '#9a2205';
+  g.fillRect(0, 0, S2, S2);
+  const blob = (x, y, r, inner, outer) => {
+    for (const ox of [-S2, 0, S2]) for (const oy of [-S2, 0, S2]) {   // wrap so the texture tiles seamlessly
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      gr.addColorStop(0, inner); gr.addColorStop(1, outer);
+      g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
+  };
+  for (let i = 0; i < 70; i++) blob(Math.random() * S2, Math.random() * S2, rand(18, 46), 'rgba(255,210,70,0.75)', 'rgba(255,120,20,0)');
+  for (let i = 0; i < 38; i++) blob(Math.random() * S2, Math.random() * S2, rand(14, 34), 'rgba(40,8,0,0.65)', 'rgba(40,8,0,0)');
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(2, 2);
+  return (texCache.lava = t);
+}
+function mistTexture() {
+  if (texCache.mist) return texCache.mist;
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  gr.addColorStop(0, 'rgba(255,255,255,0.9)'); gr.addColorStop(0.5, 'rgba(255,255,255,0.35)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+  return (texCache.mist = new THREE.CanvasTexture(c));
+}
 
-/* ---- arena ---- */
-const torchLights = [];
-const flames = [];
+/* ====================================================================== */
+/* Arena builder — rebuilt from scratch at the start of every round       */
+/* ====================================================================== */
+// Point lights live in a fixed pool (never added/removed) so swapping maps does not force
+// every material in the scene to recompile. Slots 0-5 = torches, slot 6 = lava glow.
+const LIGHT_N = 7;
+const lightPool = [];
+for (let i = 0; i < LIGHT_N; i++) {
+  const l = new THREE.PointLight(0xff8a2a, 0, 30, 1.5);
+  l.position.set(0, -60, 0);
+  scene.add(l);
+  lightPool.push(l);
+}
+const LOBBY_MAP = { type: 'lobby', name: 'Iron Crown Arena' };
+const ENV = {
+  lobby:       { bg: 0x0e0a08, fog: [48, 120], sky: 0x8c97c4, ground: 0x3a2a20, hemi: 0.6 },
+  bridge:      { bg: 0x05070d, fog: [46, 110], sky: 0x6f84c4, ground: 0x1a2030, hemi: 0.55 },
+  lava_pit:    { bg: 0x120705, fog: [48, 120], sky: 0x9a7a6a, ground: 0x3a1a10, hemi: 0.5 },
+  pillar_maze: { bg: 0x0e0a08, fog: [48, 120], sky: 0x8c97c4, ground: 0x3a2a20, hemi: 0.6 },
+};
+const TAU = Math.PI * 2;
+let arenaGroup = null;
+const arena = { type: null, torches: [], flames: [], anim: [] };
 
-(function buildArena() {
-  const floorTex = makeStoneTexture(3);
-  const sideMat = new THREE.MeshStandardMaterial({ color: 0x4a443d, roughness: 0.95 });
-  const topMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.9, metalness: 0.02 });
-  const floor = new THREE.Mesh(new THREE.CylinderGeometry(ARENA_R + 1, ARENA_R + 1.2, 0.8, 48), [sideMat, topMat, sideMat]);
-  floor.position.y = -0.4;
-  floor.receiveShadow = true;
-  scene.add(floor);
+function disposeArena() {
+  if (arenaGroup) {
+    scene.remove(arenaGroup);
+    arenaGroup.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose()); // cached textures stay alive
+    });
+    arenaGroup = null;
+  }
+  arena.torches.length = 0; arena.flames.length = 0; arena.anim.length = 0;
+  lightPool.forEach((l) => { l.intensity = 0; l.position.set(0, -60, 0); l.color.setHex(0xff8a2a); l.distance = 30; l.decay = 1.5; });
+}
 
-  const outer = new THREE.Mesh(
-    new THREE.PlaneGeometry(260, 260),
-    new THREE.MeshStandardMaterial({ map: makeStoneTexture(40), color: 0x58524b, roughness: 1 })
-  );
-  outer.rotation.x = -Math.PI / 2;
-  outer.position.y = -0.8;
-  outer.receiveShadow = true;
-  scene.add(outer);
+function put(mesh, x, y, z, cast = true, recv = true) {
+  mesh.position.set(x, y, z);
+  mesh.castShadow = cast; mesh.receiveShadow = recv;
+  arenaGroup.add(mesh);
+  return mesh;
+}
+function std(opts) { return new THREE.MeshStandardMaterial(opts); }
+function jitterGeo(g, amt, skipAboveY) {
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    if (y > skipAboveY) continue;
+    const h = (a) => { const s = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719 + a) * 43758.5453; return s - Math.floor(s) - 0.5; }; // position-hash so seams stay closed
+    p.setXYZ(i, x + h(0) * amt, y + h(1) * amt * 0.8, z + h(2) * amt);
+  }
+  p.needsUpdate = true;
+}
 
-  // decorative gold rings on the floor
-  const ringMat = new THREE.MeshStandardMaterial({ color: 0x9c7a2e, roughness: 0.5, metalness: 0.5, emissive: 0x2a1c05 });
-  [[4.6, 5.0], [ARENA_R - 0.5, ARENA_R - 0.15]].forEach(([a, b]) => {
-    const r = new THREE.Mesh(new THREE.RingGeometry(a, b, 64).rotateX(-Math.PI / 2), ringMat);
-    r.position.y = 0.02;
-    r.receiveShadow = true;
-    scene.add(r);
-  });
-  // slot spawn markers
-  for (let slot = 0; slot < 3; slot++) {
-    const a = slot * ((Math.PI * 2) / 3) + Math.PI;
+function addFlame(x, y, z, scaleK = 1) {
+  const f1 = new THREE.Mesh(new THREE.ConeGeometry(0.22 * scaleK, 0.75 * scaleK, 6), new THREE.MeshBasicMaterial({ color: 0xff9a2a }));
+  const f2 = new THREE.Mesh(new THREE.ConeGeometry(0.11 * scaleK, 0.45 * scaleK, 5), new THREE.MeshBasicMaterial({ color: 0xffe08a }));
+  f1.position.set(x, y, z); f2.position.set(x, y - 0.1 * scaleK, z);
+  arenaGroup.add(f1, f2);
+  arena.flames.push({ f1, f2, seed: Math.random() * 10 });
+}
+function addTorchLight(idx, x, y, z, base = 1.5) {
+  const l = lightPool[idx];
+  l.position.set(x, y, z);
+  arena.torches.push({ light: l, seed: Math.random() * 10, base });
+}
+/** Free-standing torch: stone plinth, iron post, cup and flame (+ optional pooled point light). */
+function standTorch(x, y0, z, lightIdx, h = 2.1) {
+  const stone = std({ color: 0x77706a, roughness: 0.95 });
+  const metal = std({ color: 0x2c2c30, roughness: 0.5, metalness: 0.7 });
+  put(new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.4, 0.8), stone), x, y0 + 0.2, z);
+  put(new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.15, h, 6), metal), x, y0 + 0.4 + h / 2, z);
+  put(new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.15, 0.4, 7), metal), x, y0 + 0.4 + h + 0.1, z, false, false);
+  addFlame(x, y0 + 0.4 + h + 0.55, z);
+  if (lightIdx >= 0) addTorchLight(lightIdx, x, y0 + h + 1.2, z);
+}
+function addSpawnMarkers(pts) {
+  pts.forEach(({ slot, x, z }) => {
     const m = new THREE.Mesh(
       new THREE.RingGeometry(0.9, 1.25, 24).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: SLOT_HEX[slot], transparent: true, opacity: 0.55 })
     );
-    m.position.set(Math.sin(a) * 8, 0.03, Math.cos(a) * 8);
-    scene.add(m);
-  }
+    m.position.set(x, 0.03, z);
+    arenaGroup.add(m);
+  });
+}
+function lobbySpawnPts() {
+  return [0, 1, 2].map((slot) => {
+    const a = slot * (TAU / 3) + Math.PI;
+    return { slot, x: Math.sin(a) * 8, z: Math.cos(a) * 8 };
+  });
+}
 
-  // wall ring with crenellations
-  const wallMat = new THREE.MeshStandardMaterial({ map: makeStoneTexture(1), color: 0x8a837a, roughness: 0.95 });
+/* ---- Lobby / menu: the classic round arena ---- */
+function buildClassic() {
+  const sideMat = std({ color: 0x4a443d, roughness: 0.95 });
+  const topMat = std({ map: stoneTex(3), roughness: 0.9, metalness: 0.02 });
+  put(new THREE.Mesh(new THREE.CylinderGeometry(ARENA_R + 1, ARENA_R + 1.2, 0.8, 48), [sideMat, topMat, sideMat]), 0, -0.4, 0, false, true);
+
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), std({ map: stoneTex(40), color: 0x58524b, roughness: 1 }));
+  outer.rotation.x = -Math.PI / 2;
+  put(outer, 0, -0.8, 0, false, true);
+
+  const ringMat = std({ color: 0x9c7a2e, roughness: 0.5, metalness: 0.5, emissive: 0x2a1c05 });
+  [[4.6, 5.0], [ARENA_R - 0.5, ARENA_R - 0.15]].forEach(([a, b]) => {
+    put(new THREE.Mesh(new THREE.RingGeometry(a, b, 64).rotateX(-Math.PI / 2), ringMat), 0, 0.02, 0, false, true);
+  });
+
+  const wallMat = std({ map: stoneTex(1), color: 0x8a837a, roughness: 0.95 });
   const segs = 40;
   for (let i = 0; i < segs; i++) {
-    const a = (i / segs) * Math.PI * 2;
-    const rad = ARENA_R + 1.6;
-    const w = new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.6, 1.3), wallMat);
-    w.position.set(Math.sin(a) * rad, 0.5, Math.cos(a) * rad);
+    const a = (i / segs) * TAU, rad = ARENA_R + 1.6;
+    const w = put(new THREE.Mesh(new THREE.BoxGeometry(2.3, 2.6, 1.3), wallMat), Math.sin(a) * rad, 0.5, Math.cos(a) * rad);
     w.rotation.y = a;
-    w.castShadow = true; w.receiveShadow = true;
-    scene.add(w);
     if (i % 2 === 0) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.3), wallMat);
-      m.position.set(Math.sin(a) * rad, 2.2, Math.cos(a) * rad);
+      const m = put(new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.9, 1.3), wallMat), Math.sin(a) * rad, 2.2, Math.cos(a) * rad, true, false);
       m.rotation.y = a;
-      m.castShadow = true;
-      scene.add(m);
     }
   }
 
-  // pillars with torches
-  const pillarMat = new THREE.MeshStandardMaterial({ map: makeStoneTexture(1), color: 0xa39b90, roughness: 0.9 });
-  const metal = new THREE.MeshStandardMaterial({ color: 0x2c2c30, roughness: 0.5, metalness: 0.7 });
-  const flameMat = new THREE.MeshBasicMaterial({ color: 0xff9a2a });
-  const flameMat2 = new THREE.MeshBasicMaterial({ color: 0xffe08a });
+  const pillarMat = std({ map: stoneTex(1), color: 0xa39b90, roughness: 0.9 });
+  const metal = std({ color: 0x2c2c30, roughness: 0.5, metalness: 0.7 });
   for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2 + Math.PI / 6;
-    const px = Math.sin(a), pz = Math.cos(a);
-    const R = ARENA_R + 2.3;
+    const a = (i / 6) * TAU + Math.PI / 6;
+    const px = Math.sin(a), pz = Math.cos(a), R = ARENA_R + 2.3;
     const g = new THREE.Group();
     g.position.set(px * R, 0, pz * R);
     g.rotation.y = a;
@@ -241,36 +356,255 @@ const flames = [];
     base.position.y = -0.1; base.castShadow = true;
     const cap = new THREE.Mesh(new THREE.BoxGeometry(2.3, 0.8, 2.3), pillarMat);
     cap.position.y = 5.9; cap.castShadow = true;
-    g.add(shaft, base, cap);
-    // torch bracket on the arena-facing side (local -z)
     const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.7), metal);
     bracket.position.set(0, 3.4, -1.1);
     const cup = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.14, 0.4, 6), metal);
     cup.position.set(0, 3.7, -1.4);
-    const f1 = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.75, 6), flameMat);
-    f1.position.set(0, 4.15, -1.4);
-    const f2 = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.45, 5), flameMat2);
-    f2.position.set(0, 4.05, -1.4);
-    g.add(bracket, cup, f1, f2);
-    flames.push({ f1, f2, seed: Math.random() * 10 });
-    scene.add(g);
-
-    const light = new THREE.PointLight(0xff8a2a, 1.5, 30, 1.5);
-    light.position.set(px * (R - 1.6), 4.3, pz * (R - 1.6));
-    scene.add(light);
-    torchLights.push({ light, seed: Math.random() * 10 });
+    g.add(shaft, base, cap, bracket, cup);
+    arenaGroup.add(g);
+    addFlame(px * R + Math.sin(a) * 0 - px * 1.4, 4.15, pz * R - pz * 1.4);
+    addTorchLight(i, px * (R - 1.6), 4.3, pz * (R - 1.6));
   }
-})();
+}
 
-function updateTorches(t) {
-  torchLights.forEach(({ light, seed }) => {
-    light.intensity = 1.45 + Math.sin(t * 9 + seed) * 0.18 + Math.sin(t * 23 + seed * 2) * 0.12;
+/* ---- Map 1: The Stone Bridge ---- */
+function buildBridge(map) {
+  const sideMat = std({ color: 0x4a443d, roughness: 0.95 });
+  const rockMat = std({ color: 0x37322d, roughness: 1, flatShading: true });
+  const trimMat = std({ color: 0x7a7266, roughness: 0.8 });
+  const topFor = (w, d) => std({ map: stoneTex(Math.max(0.5, w / 9.5), Math.max(0.5, d / 9.5)), roughness: 0.9 });
+  const makeRock = (w, d, h, bottomK) => {
+    const g = new THREE.CylinderGeometry(1, bottomK, h, 4, 3);
+    g.rotateY(Math.PI / 4);
+    g.scale(w / Math.SQRT2, 1, d / Math.SQRT2);
+    jitterGeo(g, 0.55, h / 2 - 0.01);
+    return g;
+  };
+
+  map.rects.forEach((r, idx) => {
+    const w = r.x1 - r.x0, d = r.z1 - r.z0, cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
+    const isBridge = idx === 2;
+    const th = isBridge ? 0.8 : 1.0, top = isBridge ? -0.02 : 0;
+    const topMat = topFor(w, d);
+    put(new THREE.Mesh(new THREE.BoxGeometry(w, th, d), [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]), cx, top - th / 2, cz, true, true);
+    // hanging rock mass below, so the platforms read as floating islands
+    const rh = isBridge ? 2.6 : 7.5;
+    const rock = put(new THREE.Mesh(makeRock(isBridge ? w * 0.7 : w * 0.95, isBridge ? d * 1.05 : d * 0.95, rh, isBridge ? 0.5 : 0.22), rockMat),
+      cx, top - th - rh / 2 + 0.05, cz, true, false);
+    rock.rotation.y = 0;
+    if (isBridge) {
+      [-1, 1].forEach((sd) => put(new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, 0.22), trimMat), cx, 0.09, cz + sd * (d / 2 - 0.11)));
+    } else {
+      // stone trim on the outer edges
+      const sx = cx < 0 ? -1 : 1;
+      put(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.2, d), trimMat), cx + sx * (w / 2 - 0.14), 0.09, cz);
+      [-1, 1].forEach((sd) => put(new THREE.Mesh(new THREE.BoxGeometry(w, 0.2, 0.28), trimMat), cx, 0.09, cz + sd * (d / 2 - 0.14)));
+    }
   });
-  flames.forEach(({ f1, f2, seed }) => {
+
+  // torches along the platform edges
+  let li = 0;
+  [[-12.2, -6.3], [-12.2, 6.3], [12.2, -6.3], [12.2, 6.3], [-12.4, 0], [12.4, 0]].forEach(([x, z]) => standTorch(x, 0, z, li++, 2.0));
+
+  // abyss: dark void plane + drifting mist layers + floating rubble
+  const voidMesh = new THREE.Mesh(new THREE.PlaneGeometry(400, 400), new THREE.MeshBasicMaterial({ color: 0x020308 }));
+  voidMesh.rotation.x = -Math.PI / 2;
+  put(voidMesh, 0, -34, 0, false, false);
+  const mists = [];
+  [[-6, 0x33405e, 0.5, 110], [-11, 0x222c45, 0.45, 130], [-17, 0x151b2e, 0.55, 150]].forEach(([y, col, op, size], i) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: mistTexture(), color: col, transparent: true, opacity: op, depthWrite: false }));
+    m.rotation.x = -Math.PI / 2;
+    put(m, 0, y, 0, false, false);
+    mists.push({ m, base: op, seed: i * 2.3 });
+  });
+  const debris = [];
+  const dMat = std({ color: 0x3d3731, roughness: 1, flatShading: true });
+  for (let i = 0; i < 9; i++) {
+    const side = i % 2 ? 1 : -1;
+    const mesh = put(new THREE.Mesh(new THREE.DodecahedronGeometry(rand(0.4, 1.3), 0), dMat), side * rand(2, 20), rand(-12, -3), rand(-14, 14), false, false);
+    debris.push({ mesh, y0: mesh.position.y, seed: Math.random() * 10, spin: rand(0.1, 0.4) });
+  }
+  arena.anim.push((t) => {
+    mists.forEach(({ m, base, seed }) => { m.rotation.z = t * 0.01 + seed; m.material.opacity = base * (0.85 + 0.15 * Math.sin(t * 0.5 + seed)); });
+    debris.forEach(({ mesh, y0, seed, spin }) => { mesh.position.y = y0 + Math.sin(t * 0.6 + seed) * 0.5; mesh.rotation.x = t * spin; mesh.rotation.y = t * spin * 0.7; });
+  });
+}
+
+/* ---- Map 2: The Lava Pit ---- */
+function buildLavaPit(map) {
+  const R = ARENA_R + 1, lavaR = map.lavaR;
+  const sideMat = std({ color: 0x3a2f2a, roughness: 0.95, emissive: 0x200800, emissiveIntensity: 0.6 });
+  const topMat = std({ map: stoneTex(1 / 9.5), roughness: 0.9 });
+
+  // floor = disc with a circular hole in the middle (extruded, so the pit has real walls)
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0, R, 0, TAU, false);
+  const hole = new THREE.Path();
+  hole.absarc(0, 0, lavaR, 0, TAU, true);
+  shape.holes.push(hole);
+  const fg = new THREE.ExtrudeGeometry(shape, { depth: 1.6, bevelEnabled: false, curveSegments: 64 });
+  fg.rotateX(-Math.PI / 2);
+  fg.translate(0, -1.6, 0);
+  put(new THREE.Mesh(fg, [topMat, sideMat]), 0, 0, 0, false, true);
+
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), std({ map: stoneTex(40), color: 0x4a3a32, roughness: 1 }));
+  outer.rotation.x = -Math.PI / 2;
+  put(outer, 0, -1.7, 0, false, true);
+
+  // lava surface
+  const lt = lavaTexture();
+  const lavaMat = std({ color: 0xff6a1a, map: lt, emissive: 0xff4a10, emissiveMap: lt, emissiveIntensity: 1.4, roughness: 0.6 });
+  const lava = new THREE.Mesh(new THREE.CircleGeometry(lavaR + 0.15, 56).rotateX(-Math.PI / 2), lavaMat);
+  put(lava, 0, -0.55, 0, false, true);
+  // glowing, scorched rim
+  put(new THREE.Mesh(new THREE.RingGeometry(lavaR - 0.02, lavaR + 0.55, 56).rotateX(-Math.PI / 2),
+    std({ color: 0x2a1a10, emissive: 0xff3a08, emissiveIntensity: 0.55, roughness: 0.9 })), 0, 0.02, 0, false, true);
+  // decorative gold ring near the wall
+  put(new THREE.Mesh(new THREE.RingGeometry(ARENA_R - 0.5, ARENA_R - 0.15, 64).rotateX(-Math.PI / 2),
+    std({ color: 0x9c7a2e, roughness: 0.5, metalness: 0.5, emissive: 0x2a1c05 })), 0, 0.02, 0, false, true);
+
+  // low perimeter wall
+  const wallMat = std({ map: stoneTex(1), color: 0x8a837a, roughness: 0.95 });
+  const segs = 44, wr = ARENA_R + 0.55;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * TAU;
+    const w = put(new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.25, 0.9), wallMat), Math.sin(a) * wr, 0.62, Math.cos(a) * wr);
+    w.rotation.y = a;
+    if (i % 2 === 0) {
+      const m = put(new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.4, 0.9), wallMat), Math.sin(a) * wr, 1.45, Math.cos(a) * wr, true, false);
+      m.rotation.y = a;
+    }
+  }
+  // torches standing on the wall
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU + Math.PI / 6;
+    standTorch(Math.sin(a) * wr, 1.25, Math.cos(a) * wr, i, 1.7);
+  }
+
+  // lava glow + embers
+  const light = lightPool[6];
+  light.color.setHex(0xff5a1a); light.distance = 28; light.decay = 1.4;
+  addTorchLight(6, 0, 1.8, 0, 2.6);
+  arena.anim.push((t, dt) => {
+    lt.offset.set(t * 0.018, t * 0.012);
+    lavaMat.emissiveIntensity = 1.3 + Math.sin(t * 2.3) * 0.2 + Math.sin(t * 5.1) * 0.1;
+    if (Math.random() < dt * 45) {
+      const a = Math.random() * TAU, rr = Math.sqrt(Math.random()) * (lavaR - 0.3);
+      emit(Math.sin(a) * rr, 0.1, Math.cos(a) * rr, rand(-0.4, 0.4), rand(1.8, 3.4), rand(-0.4, 0.4), Math.random() < 0.5 ? 0xff7a22 : 0xffc04a, rand(1.6, 2.6), 0.6);
+    }
+  });
+}
+
+/* ---- Map 3: Pillar Maze ---- */
+function buildPillarMaze(map) {
+  const H = map.half, S2 = H * 2 + 2;
+  const sideMat = std({ color: 0x4a443d, roughness: 0.95 });
+  const topMat = std({ map: stoneTex(S2 / 9.5), roughness: 0.9, metalness: 0.02 });
+  put(new THREE.Mesh(new THREE.BoxGeometry(S2, 0.8, S2), [sideMat, sideMat, topMat, sideMat, sideMat, sideMat]), 0, -0.4, 0, false, true);
+
+  const outer = new THREE.Mesh(new THREE.PlaneGeometry(260, 260), std({ map: stoneTex(40), color: 0x58524b, roughness: 1 }));
+  outer.rotation.x = -Math.PI / 2;
+  put(outer, 0, -0.8, 0, false, true);
+
+  // perimeter walls with merlons
+  const wh = 2.4, wt = 1.3, wc = H + 0.65;
+  const wallLong = std({ map: stoneTex(S2 / 4, 0.6), color: 0x8a837a, roughness: 0.95 });
+  const merMat = std({ map: stoneTex(1), color: 0x8a837a, roughness: 0.95 });
+  [[0, -wc, S2 + wt, wt], [0, wc, S2 + wt, wt], [-wc, 0, wt, S2 - wt], [wc, 0, wt, S2 - wt]].forEach(([x, z, w, d]) => {
+    put(new THREE.Mesh(new THREE.BoxGeometry(w, wh, d), wallLong), x, wh / 2, z);
+    const along = w > d, len = along ? w : d, n = Math.floor(len / 2.2);
+    for (let i = 0; i < n; i++) {
+      const o = -len / 2 + (i + 0.5) * (len / n);
+      put(new THREE.Mesh(new THREE.BoxGeometry(along ? 1.1 : wt, 0.7, along ? wt : 1.1), merMat), along ? o : x, wh + 0.35, along ? z : o, true, false);
+    }
+  });
+
+  // torches on the walls
+  let li = 0;
+  [[-wc, -6], [-wc, 6], [wc, -6], [wc, 6], [-6, -wc], [6, -wc]].forEach(([x, z]) => {
+    standTorch(x, wh, z, li, 1.5);
+    // pull the light slightly towards the arena so it actually lights the pillars
+    lightPool[li].position.set(x * 0.9, wh + 2.4, z * 0.9);
+    li++;
+  });
+
+  // the pillars: low-poly, tall, shadow-casting
+  const pr = map.pillarR;
+  const stone = std({ map: stoneTex(1), color: 0xa39b90, roughness: 0.9, flatShading: true });
+  const shaftGeo = new THREE.CylinderGeometry(pr * 0.88, pr * 1.02, 3.0, 8);
+  const baseGeo = new THREE.BoxGeometry(pr * 2.15, 0.45, pr * 2.15);
+  const capGeo = new THREE.BoxGeometry(pr * 2.05, 0.4, pr * 2.05);
+  map.pillars.forEach((p) => {
+    const g = new THREE.Group();
+    g.position.set(p.x, 0, p.z);
+    const base = new THREE.Mesh(baseGeo, stone); base.position.y = 0.225; base.rotation.y = Math.PI / 8;
+    const shaft = new THREE.Mesh(shaftGeo, stone); shaft.position.y = 0.45 + 1.5; shaft.rotation.y = Math.PI / 8;
+    const cap = new THREE.Mesh(capGeo, stone); cap.position.y = 0.45 + 3.0 + 0.2; cap.rotation.y = Math.PI / 8;
+    [base, shaft, cap].forEach((m) => { m.castShadow = true; m.receiveShadow = true; g.add(m); });
+    arenaGroup.add(g);
+  });
+}
+
+function buildArena(map, spawnPts) {
+  disposeArena();
+  arenaGroup = new THREE.Group();
+  scene.add(arenaGroup);
+  arena.type = map.type;
+
+  const env = ENV[map.type] || ENV.lobby;
+  scene.background.setHex(env.bg);
+  scene.fog.color.setHex(env.bg);
+  scene.fog.near = env.fog[0]; scene.fog.far = env.fog[1];
+  hemi.color.setHex(env.sky); hemi.groundColor.setHex(env.ground); hemi.intensity = env.hemi;
+
+  if (map.type === 'bridge') buildBridge(map);
+  else if (map.type === 'lava_pit') buildLavaPit(map);
+  else if (map.type === 'pillar_maze') buildPillarMaze(map);
+  else buildClassic();
+
+  addSpawnMarkers(spawnPts || lobbySpawnPts());
+}
+
+function updateArena(t, dt) {
+  arena.torches.forEach(({ light, seed, base }) => {
+    light.intensity = base - 0.05 + Math.sin(t * 9 + seed) * 0.18 + Math.sin(t * 23 + seed * 2) * 0.12;
+  });
+  arena.flames.forEach(({ f1, f2, seed }) => {
     const k = 1 + Math.sin(t * 11 + seed) * 0.18 + Math.sin(t * 29 + seed) * 0.1;
     f1.scale.set(1 / k, k, 1 / k);
     f2.scale.set(1 / k, k * 1.1, 1 / k);
   });
+  arena.anim.forEach((fn) => fn(t, dt));
+}
+
+/** Mirror of the server's constrain(): walls + pillars. Hazards (abyss / lava) are deliberately NOT blocked. */
+function constrainPos(map, x, z, r) {
+  if (!map) {
+    const m = Math.hypot(x, z), maxR = ARENA_R - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  if (map.type === 'bridge') return { x: clamp(x, -map.bound.hx, map.bound.hx), z: clamp(z, -map.bound.hz, map.bound.hz) };
+  if (map.type === 'lava_pit') {
+    const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  const lim = map.half - 0.5, min = map.pillarR + r;
+  x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (const p of map.pillars) {
+      const dx = x - p.x, dz = z - p.z, d = Math.hypot(dx, dz);
+      if (d < min) {
+        if (d < 1e-4) x = p.x + min; else { x = p.x + (dx / d) * min; z = p.z + (dz / d) * min; }
+        moved = true;
+      }
+    }
+    x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+    if (!moved) break;
+  }
+  return { x, z };
 }
 
 /* ====================================================================== */
@@ -278,7 +612,7 @@ function updateTorches(t) {
 /* ====================================================================== */
 const PN = 800;
 const pPos = new Float32Array(PN * 3), pCol = new Float32Array(PN * 3), pBase = new Float32Array(PN * 3);
-const pVel = new Float32Array(PN * 3), pLife = new Float32Array(PN), pMax = new Float32Array(PN);
+const pVel = new Float32Array(PN * 3), pLife = new Float32Array(PN), pMax = new Float32Array(PN), pGrav = new Float32Array(PN).fill(9);
 for (let i = 0; i < PN; i++) pPos[i * 3 + 1] = -999;
 const pGeo = new THREE.BufferGeometry();
 pGeo.setAttribute('position', new THREE.BufferAttribute(pPos, 3));
@@ -291,13 +625,14 @@ scene.add(points);
 let pCur = 0;
 const tmpCol = new THREE.Color();
 
-function emit(x, y, z, vx, vy, vz, hex, life) {
+function emit(x, y, z, vx, vy, vz, hex, life, grav = 9) {
   const i = pCur; pCur = (pCur + 1) % PN;
   tmpCol.setHex(hex);
   pPos[i * 3] = x; pPos[i * 3 + 1] = y; pPos[i * 3 + 2] = z;
   pVel[i * 3] = vx; pVel[i * 3 + 1] = vy; pVel[i * 3 + 2] = vz;
   pBase[i * 3] = tmpCol.r; pBase[i * 3 + 1] = tmpCol.g; pBase[i * 3 + 2] = tmpCol.b;
   pLife[i] = pMax[i] = life;
+  pGrav[i] = grav;
 }
 function burst(x, y, z, hex, n, speed, up = 3, life = 0.6, dirx = 0, dirz = 0) {
   for (let i = 0; i < n; i++) {
@@ -312,7 +647,7 @@ function updateParticles(dt) {
     pLife[i] -= dt;
     const i3 = i * 3;
     if (pLife[i] <= 0) { pPos[i3 + 1] = -999; pCol[i3] = pCol[i3 + 1] = pCol[i3 + 2] = 0; continue; }
-    pVel[i3 + 1] -= 9 * dt;
+    pVel[i3 + 1] -= pGrav[i] * dt;
     pPos[i3] += pVel[i3] * dt; pPos[i3 + 1] += pVel[i3 + 1] * dt; pPos[i3 + 2] += pVel[i3 + 2] * dt;
     if (pPos[i3 + 1] < 0.05) { pPos[i3 + 1] = 0.05; pVel[i3 + 1] *= -0.3; pVel[i3] *= 0.7; pVel[i3 + 2] *= 0.7; }
     const f = pLife[i] / pMax[i];
@@ -409,6 +744,7 @@ class Knight {
     this.slashT = -1; this.slashDur = 0.25;
     this.flash = 0; this.burning = false;
     this.walk = 0; this.spd = 0; this.fall = 0; this.dirty = true;
+    this.fallKind = null; this.fallT = 0; this.fallY = 0; this.fallVy = 0;
     this.isLocal = false;
     this.swordPivot.rotation.set(-1.0, -0.2, 0);
   }
@@ -421,6 +757,42 @@ class Knight {
     this.pos.set(x, 0, z); this.target.set(x, 0, z);
     this.lastX = x; this.lastZ = z;
     if (rot !== undefined) { this.rot = rot; this.targetRot = rot; }
+  }
+  startFall(kind) {
+    if (this.fallKind) return;
+    this.fallKind = kind; this.fallT = 0; this.fallY = 0; this.fallVy = kind === 'abyss' ? -1 : 0;
+  }
+  resetFall() {
+    this.fallKind = null; this.fallT = 0; this.fallY = 0; this.fallVy = 0;
+    this.group.visible = true;
+    this.group.rotation.z = 0;
+  }
+  updateFall(dt) {
+    const g = this.group;
+    this.fallT += dt;
+    this.tag.spr.visible = false;
+    g.position.x = this.pos.x; g.position.z = this.pos.z;
+    g.rotation.y = this.rot;
+    if (this.fallKind === 'abyss') {
+      this.fallVy -= 26 * dt;
+      this.fallY += this.fallVy * dt;
+      g.position.y = this.fallY;
+      g.rotation.x = -this.fallT * 3.2;
+      g.rotation.z = this.fallT * 1.7;
+      g.scale.setScalar(this.size * Math.max(0.4, 1 - this.fallT * 0.3));
+      if (this.fallY < -48) g.visible = false;
+    } else {
+      // lava: sink, tilt back and glow while burning up
+      const sink = Math.min(this.fallT * 1.5, 2.8);
+      g.position.y = -sink;
+      g.rotation.x = -Math.min(this.fallT, 1) * 0.6;
+      g.scale.setScalar(this.size);
+      this.bodyMats.forEach((m) => { m.emissive.setHex(0xff6a10); m.emissiveIntensity = 1.2; });
+      if (this.fallT < 1.8 && Math.random() < 0.8) {
+        emit(this.pos.x + rand(-0.5, 0.5), rand(0.1, 0.8), this.pos.z + rand(-0.5, 0.5), rand(-0.5, 0.5), rand(2, 4.5), rand(-0.5, 0.5), Math.random() < 0.5 ? 0xff8a2a : 0x6a5a50, rand(0.6, 1.2), 1.5);
+      }
+      if (this.fallT > 2.3) g.visible = false;
+    }
   }
   startSlash(cd) { this.slashT = 0; this.slashDur = clamp((cd || 0.5) * 0.7, 0.12, 0.26); }
   drawTag() {
@@ -452,6 +824,7 @@ class Knight {
     this.size = lerp(this.size, this.targetSize, 1 - Math.exp(-dt * 6));
     this.swordScale = lerp(this.swordScale, this.targetSword, 1 - Math.exp(-dt * 6));
     this.fall = lerp(this.fall, this.alive ? 0 : 1, 1 - Math.exp(-dt * 7));
+    if (this.fallKind) { this.updateFall(dt); return; }
 
     this.group.position.set(this.pos.x, 0.32 * this.fall * this.size, this.pos.z);
     this.group.scale.setScalar(this.size);
@@ -599,6 +972,7 @@ const S = {
   overlayEnd: 0,
   overlayTotal: 1,
   banner: null,
+  map: null,           // active arena layout (sent by the server every round)
   cards: {},          // HUD card refs by player id
   picked: false,
 };
@@ -632,9 +1006,11 @@ socket.on('room', (r) => {
     S.phase = 'lobby';
     setMode('lobby');
     hideOverlay(); hideBanner();
+    S.map = null;
+    if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
     r.players.forEach((p) => {
       const k = S.knights.get(p.id);
-      if (k) { k.alive = true; k.fall = 0; k.hp = p.stats.maxHp; k.burning = false; k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot); k.dirty = true; }
+      if (k) { k.resetFall(); k.alive = true; k.fall = 0; k.hp = p.stats.maxHp; k.burning = false; k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot); k.dirty = true; }
     });
     clearWorldFx();
   }
@@ -650,10 +1026,17 @@ socket.on('roundStart', (d) => {
   hideOverlay();
   clearWorldFx();
   const r = S.room;
+  // New round = new arena: tear down the previous layout and build the one the server picked.
+  if (d.map) {
+    S.map = d.map;
+    buildArena(d.map, r ? r.players.map((p) => ({ slot: p.slot, x: p.spawn.x, z: p.spawn.z })) : null);
+    showMapBanner(d.round, d.map);
+  }
   if (r) {
     r.players.forEach((p) => {
       const k = S.knights.get(p.id);
       if (!k) return;
+      k.resetFall();
       k.alive = true; k.fall = 0; k.burning = false;
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
@@ -847,6 +1230,29 @@ socket.on('kill', (d) => {
   S.shake = Math.max(S.shake, d.t === S.me ? 1.4 : 0.8);
 });
 
+// Ring-out over the abyss or a swim in the lava: authoritative death from the server.
+socket.on('fall', (d) => {
+  const k = S.knights.get(d.t);
+  if (k) k.startFall(d.k);
+  if (d.k === 'lava') {
+    burst(d.x, 0.2, d.z, 0xff6a1a, 46, 5, 7, 1.0);
+    burst(d.x, 0.4, d.z, 0xffd27a, 18, 3, 8, 0.8);
+    Sfx.sizzle();
+    S.shake = Math.max(S.shake, d.t === S.me ? 1.0 : 0.5);
+  } else {
+    burst(d.x, 0.2, d.z, 0xb7a98a, 18, 3, 2, 0.6);
+    Sfx.fall();
+    S.shake = Math.max(S.shake, d.t === S.me ? 0.9 : 0.35);
+  }
+});
+
+// A Shockwave Slash smashed into a pillar.
+socket.on('projBlock', (d) => {
+  burst(d.x, 0.9, d.z, 0xcfc6b6, 14, 4, 3, 0.4);
+  burst(d.x, 0.9, d.z, 0x7fe0ff, 8, 3, 2, 0.3);
+  Sfx.clink();
+});
+
 socket.on('snap', (d) => { L.x = d.x; L.z = d.z; L.kx = L.kz = 0; });
 socket.on('connect_error', () => toast('Connection problem — retrying...'));
 socket.on('disconnect', () => {
@@ -903,6 +1309,8 @@ function resetToMenu() {
   for (const [, k] of S.knights) k.dispose();
   S.knights.clear();
   S.room = null;
+  S.map = null;
+  if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
   clearWorldFx();
   hideOverlay(); hideBanner();
   setMode('menu');
@@ -924,6 +1332,21 @@ function showBanner(txt, pop) {
 }
 function hideBanner() { $('banner').classList.add('hidden'); }
 function hideOverlay() { $('overlay').classList.add('hidden'); }
+
+const MAP_HINTS = {
+  bridge: 'Knock your foes off the edge — a fall is fatal',
+  lava_pit: 'The lava burns instantly — keep your footing',
+  pillar_maze: 'Pillars stop Shockwave slashes · Blink passes through',
+};
+function showMapBanner(round, map) {
+  const b = $('mapBanner');
+  if (!b) return;
+  $('mapBannerTitle').textContent = `ROUND ${round} — ${String(map.name).toUpperCase()}`;
+  $('mapBannerHint').textContent = MAP_HINTS[map.type] || '';
+  b.classList.remove('show');
+  void b.offsetWidth; // restart the CSS animation
+  b.classList.add('show');
+}
 
 function floatText(x, y, z, text, cls) {
   const v = new THREE.Vector3(x, y, z).project(camera);
@@ -1217,8 +1640,8 @@ function updateLocal(dt, nowMs) {
     const d = Math.hypot(dx, dz), min = rs + 0.55 * o.size;
     if (d < min && d > 0.0001) { L.x += (dx / d) * (min - d); L.z += (dz / d) * (min - d); }
   }
-  const m = Math.hypot(L.x, L.z), maxR = ARENA_R - 0.5;
-  if (m > maxR) { L.x *= maxR / m; L.z *= maxR / m; }
+  const cc = constrainPos(S.map, L.x, L.z, rs); // walls + pillars; the bridge edge and the lava are NOT blocked
+  L.x = cc.x; L.z = cc.z;
 
   k.pos.set(L.x, 0, L.z);
   k.rot = L.rot;
@@ -1312,12 +1735,13 @@ function frame(now) {
   S.knights.forEach((k) => k.update(dt));
   updateFx(dt);
   updateParticles(dt);
-  updateTorches(S.time);
+  updateArena(S.time, dt);
   updateCamera(dt);
   updateHudDynamic(now);
   renderer.render(scene, camera);
 }
 requestAnimationFrame(frame);
 
+buildArena(LOBBY_MAP, null);
 setMode('menu');
 })();

@@ -79,6 +79,22 @@
     background: rgba(20,13,9,.82); border: 1px solid var(--gold-dim); border-radius: 6px; padding: 6px 22px;
     font-weight: 700; letter-spacing: 3px; font-size: 14px; color: var(--gold); }
   #hudRound small { display: block; font-size: 10px; color: #a39369; letter-spacing: 2px; }
+  /* map announcement — slides in under the round counter at the start of every round */
+  #mapBanner { position: absolute; top: 74px; left: 50%; transform: translateX(-50%); opacity: 0; pointer-events: none;
+    min-width: 280px; max-width: 92vw; padding: 7px 38px 8px; text-align: center; white-space: nowrap;
+    background: linear-gradient(90deg, rgba(20,13,9,0), rgba(20,13,9,.86) 16%, rgba(20,13,9,.86) 84%, rgba(20,13,9,0));
+    border-top: 1px solid var(--gold-dim); border-bottom: 1px solid var(--gold-dim); }
+  #mapBanner .mb-title { display: block; font-weight: 900; font-size: 17px; letter-spacing: 4px; color: var(--gold); text-shadow: 0 2px 0 #000; }
+  #mapBanner .mb-hint { display: block; margin-top: 2px; font-size: 10px; letter-spacing: 2px; color: #a39369; text-transform: uppercase; }
+  #mapBanner.show { animation: mapIn 4.2s ease-out forwards; }
+  @keyframes mapIn {
+    0%   { opacity: 0; transform: translate(-50%, -12px); }
+    9%   { opacity: 1; transform: translate(-50%, 0); }
+    80%  { opacity: 1; transform: translate(-50%, 0); }
+    100% { opacity: 0; transform: translate(-50%, 0); }
+  }
+  @media (max-width: 700px) { #mapBanner { top: 66px; padding: 6px 20px 7px; } #mapBanner .mb-title { font-size: 13px; letter-spacing: 2px; } #mapBanner .mb-hint { display: none; } }
+
   #hudTopRight { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; pointer-events: auto; }
   #hudTopRight button { padding: 8px 12px; font-size: 12px; }
   #hudBottom { position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%); display: flex; gap: 14px; align-items: flex-end; }
@@ -170,6 +186,7 @@
 <div id="hud" class="hidden">
   <div id="hudPlayers"></div>
   <div id="hudRound"><small>ROUND</small><span id="roundNum">1</span> · FIRST TO <span id="winScore">5</span></div>
+  <div id="mapBanner"><span class="mb-title" id="mapBannerTitle"></span><span class="mb-hint" id="mapBannerHint"></span></div>
   <div id="hudTopRight">
     <button id="mute" class="ghost" title="Mute (M)">🔊</button>
     <button id="btnLeaveMatch" class="ghost">Leave</button>

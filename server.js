@@ -7,6 +7,8 @@
  *  - Clients own their own movement (position/rotation are relayed at ~25Hz and sanity-checked).
  *  - The server owns everything that matters for fairness: cooldowns, hit validation, damage,
  *    health, projectiles, fire trails, round/score state and the upgrade (self-balancing) flow.
+ *  - Every round a random arena layout is chosen (bridge / lava_pit / pillar_maze). The server
+ *    owns spawn points, ring-out / lava deaths, pillar collisions and projectile blocking.
  */
 
 const fs = require('fs');
@@ -128,6 +130,136 @@ function spawnFor(slot) {
   return { x: r2(x), z: r2(z), rot: r2(Math.atan2(-x, -z)) };
 }
 
+/* ------------------------------------------------------------------ */
+/* Arena layouts (map variants)                                       */
+/* ------------------------------------------------------------------ */
+const TAU = Math.PI * 2;
+const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze'];
+const EDGE_TOL = 0.1; // how far a knight's centre may overhang an edge before falling
+
+// Pillar Maze: staggered grid of stone pillars (centre left open for the brawl).
+const MAZE_PILLARS = (() => {
+  const out = [];
+  for (const z of [-8, -4, 0, 4, 8]) {
+    const xs = (z === -4 || z === 4) ? [-6, -2, 2, 6] : [-8, -4, 0, 4, 8];
+    for (const x of xs) if (!(x === 0 && z === 0)) out.push({ x, z });
+  }
+  return out;
+})();
+
+function shuffle(arr) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+/** Build a fresh map definition. The whole object is sent to clients so both sides share the numbers. */
+function buildMap(type) {
+  if (type === 'bridge') {
+    const m = Math.random() < 0.5 ? 1 : -1; // random mirror so the lone knight is not always on the same side
+    return {
+      type, name: 'The Stone Bridge',
+      rects: [
+        { x0: -13, x1: -5, z0: -7, z1: 7 },      // left platform
+        { x0: 5, x1: 13, z0: -7, z1: 7 },        // right platform
+        { x0: -5, x1: 5, z0: -1.4, z1: 1.4 },    // narrow bridge
+      ],
+      bound: { hx: 15, hz: 9.5 },                 // outer sanity envelope only (edges kill long before)
+      spawns: [{ x: -9.5 * m, z: -3.6 }, { x: -9.5 * m, z: 3.6 }, { x: 9.5 * m, z: 0 }],
+    };
+  }
+  if (type === 'lava_pit') {
+    const phase = Math.random() * TAU, R = 8.6;
+    return {
+      type, name: 'The Lava Pit',
+      outerR: ARENA_R, lavaR: 3.8,
+      spawns: [0, 1, 2].map((i) => ({ x: r2(Math.sin(phase + i * TAU / 3) * R), z: r2(Math.cos(phase + i * TAU / 3) * R) })),
+    };
+  }
+  const f = Math.random() < 0.5 ? 1 : -1;
+  return {
+    type: 'pillar_maze', name: 'The Pillar Maze',
+    half: 12, pillarR: 0.95, pillars: MAZE_PILLARS,
+    spawns: [{ x: 0, z: -10.3 * f }, { x: -9.6, z: 6.6 * f }, { x: 9.6, z: 6.6 * f }],
+  };
+}
+
+function pickMapType(prev) {
+  const pool = MAP_TYPES.filter((t) => t !== prev); // never the same layout twice in a row
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+
+/** 'abyss' | 'lava' | null — is this point deadly? (bridge: off the stone; lava: inside the pool) */
+function hazardAt(map, x, z) {
+  if (!map) return null;
+  if (map.type === 'bridge') {
+    for (const r of map.rects) {
+      if (x >= r.x0 - EDGE_TOL && x <= r.x1 + EDGE_TOL && z >= r.z0 - EDGE_TOL && z <= r.z1 + EDGE_TOL) return null;
+    }
+    return 'abyss';
+  }
+  if (map.type === 'lava_pit') return Math.hypot(x, z) < map.lavaR ? 'lava' : null;
+  return null;
+}
+
+/** Keep a knight (radius r) inside the arena walls and out of the pillars. Hazards are NOT blocked. */
+function constrain(map, x, z, r) {
+  if (!map) {
+    const m = Math.hypot(x, z), maxR = ARENA_R - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  if (map.type === 'bridge') {
+    return { x: clamp(x, -map.bound.hx, map.bound.hx), z: clamp(z, -map.bound.hz, map.bound.hz) };
+  }
+  if (map.type === 'lava_pit') {
+    const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  const lim = map.half - 0.5;
+  x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+  const min = map.pillarR + r;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (const p of map.pillars) {
+      const dx = x - p.x, dz = z - p.z;
+      const d = Math.hypot(dx, dz);
+      if (d < min) {
+        if (d < 1e-4) { x = p.x + min; } else { x = p.x + (dx / d) * min; z = p.z + (dz / d) * min; }
+        moved = true;
+      }
+    }
+    x = clamp(x, -lim, lim); z = clamp(z, -lim, lim);
+    if (!moved) break;
+  }
+  return { x, z };
+}
+
+/** Shockwave projectiles: 'pillar' (stopped by stone), 'out' (left the arena) or null. */
+function projectileBlock(map, x, z) {
+  if (!map) return Math.hypot(x, z) > ARENA_R + 1 ? 'out' : null;
+  if (map.type === 'pillar_maze') {
+    if (Math.abs(x) > map.half + 1 || Math.abs(z) > map.half + 1) return 'out';
+    for (const p of map.pillars) if (Math.hypot(x - p.x, z - p.z) < map.pillarR) return 'pillar';
+    return null;
+  }
+  if (map.type === 'bridge') return (Math.abs(x) > map.bound.hx + 1.5 || Math.abs(z) > map.bound.hz + 1.5) ? 'out' : null;
+  return Math.hypot(x, z) > map.outerR + 1 ? 'out' : null;
+}
+
+/** Blink Step: land as far along the line as possible but never inside a hazard. Pillars do not stop the jump. */
+function blinkDestination(map, sx, sz, ex, ez, r) {
+  for (let i = 0; i <= 16; i++) {
+    const k = 1 - i / 16;
+    const c = constrain(map, sx + (ex - sx) * k, sz + (ez - sz) * k, r);
+    if (!hazardAt(map, c.x, c.z)) return c;
+  }
+  return { x: sx, z: sz };
+}
+
 function createRoom() {
   const code = newCode();
   if (!code) return null;
@@ -138,6 +270,8 @@ function createRoom() {
     inMatch: false,
     phase: 'lobby', // lobby | countdown | fight | upgrade | transition | over
     round: 0,
+    map: null,
+    mapType: null,
     projectiles: [],
     fires: [],
     nextId: 1,
@@ -172,6 +306,7 @@ function makePlayer(id, name, slot) {
   const stats = computeStats({});
   return {
     id, name, slot,
+    spawn: sp,
     score: 0,
     up: {},
     stats,
@@ -193,7 +328,7 @@ function publicRoom(room) {
     .sort((a, b) => a.slot - b.slot)
     .map((p) => ({
       id: p.id, name: p.name, slot: p.slot, score: p.score,
-      up: p.up, stats: p.stats, spawn: spawnFor(p.slot),
+      up: p.up, stats: p.stats, spawn: p.spawn,
     }));
   return {
     code: room.code,
@@ -201,6 +336,7 @@ function publicRoom(room) {
     inMatch: room.inMatch,
     phase: room.phase,
     round: room.round,
+    map: room.mapType,
     pending: [...room.pending],
     players,
   };
@@ -279,6 +415,8 @@ function startMatch(room) {
   clearTimers(room);
   room.inMatch = true;
   room.round = 0;
+  room.mapType = null;
+  room.map = null;
   for (const p of room.players.values()) {
     p.score = 0;
     p.up = {};
@@ -294,10 +432,20 @@ function startRound(room) {
   room.projectiles = [];
   room.fires = [];
   room.pending.clear();
+
+  // New random arena layout every round, with valid spawn points on safe ground.
+  const map = buildMap(pickMapType(room.mapType));
+  room.map = map;
+  room.mapType = map.type;
+  const spawnPts = shuffle(map.spawns.slice());
+  let spawnIdx = 0;
+
   const now = Date.now();
   for (const p of room.players.values()) {
     p.stats = computeStats(p.up);
-    const sp = spawnFor(p.slot);
+    const pt = spawnPts[spawnIdx++ % spawnPts.length];
+    const sp = { x: r2(pt.x), z: r2(pt.z), rot: r2(Math.atan2(-pt.x, -pt.z)) };
+    p.spawn = sp;
     p.x = sp.x; p.z = sp.z; p.rot = sp.rot;
     p.hp = p.stats.maxHp;
     p.alive = true;
@@ -308,7 +456,7 @@ function startRound(room) {
     p.ignoreUntil = now + 300;
   }
   emitRoom(room);
-  io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000 });
+  io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
   schedule(room, COUNTDOWN_MS, () => {
     room.phase = 'fight';
     room.lastTick = Date.now();
@@ -403,6 +551,8 @@ function backToLobby(room, message) {
   room.inMatch = false;
   room.phase = 'lobby';
   room.round = 0;
+  room.map = null;
+  room.mapType = null;
   room.projectiles = [];
   room.fires = [];
   room.pending.clear();
@@ -415,6 +565,7 @@ function backToLobby(room, message) {
     p.burning = false;
     p.offers = null;
     const sp = spawnFor(p.slot);
+    p.spawn = sp;
     p.x = sp.x; p.z = sp.z; p.rot = sp.rot;
   }
   if (message) io.to(room.code).emit('toast', message);
@@ -511,9 +662,9 @@ function doDash(room, p, rot) {
   if (s.blink > 0) {
     const fx = Math.sin(rot), fz = Math.cos(rot);
     const sx = p.x, sz = p.z;
-    let ex = sx + fx * s.dashDist, ez = sz + fz * s.dashDist;
-    const m = Math.hypot(ex, ez), maxR = ARENA_R - 0.6;
-    if (m > maxR) { ex *= maxR / m; ez *= maxR / m; }
+    // Blink ignores pillars on the way, but never lands inside one or in a deadly hazard.
+    const dest = blinkDestination(room.map, sx, sz, sx + fx * s.dashDist, sz + fz * s.dashDist, 0.55 * s.size);
+    const ex = dest.x, ez = dest.z;
     p.x = ex; p.z = ez; p.rot = rot;
     p.ignoreUntil = now + 160; // ignore stale client inputs sent from the old position
     const len = Math.hypot(ex - sx, ez - sz);
@@ -539,7 +690,9 @@ function stepProjectiles(room, dt) {
     pr.x += pr.vx * dt;
     pr.z += pr.vz * dt;
     pr.life -= dt;
-    let remove = pr.life <= 0 || Math.hypot(pr.x, pr.z) > ARENA_R + 1;
+    const block = projectileBlock(room.map, pr.x, pr.z);
+    let remove = pr.life <= 0 || !!block;
+    if (block === 'pillar') io.to(room.code).emit('projBlock', { x: r2(pr.x), z: r2(pr.z) });
     if (!remove) {
       const spd = Math.hypot(pr.vx, pr.vz) || 1;
       for (const t of room.players.values()) {
@@ -552,6 +705,21 @@ function stepProjectiles(room, dt) {
       }
     }
     if (remove) room.projectiles.splice(i, 1);
+  }
+}
+
+/** Authoritative ring-out / lava detection for the active layout. */
+function stepHazards(room) {
+  const map = room.map;
+  if (!map || (map.type !== 'bridge' && map.type !== 'lava_pit')) return;
+  for (const p of room.players.values()) {
+    if (!p.alive) continue;
+    const kind = hazardAt(map, p.x, p.z);
+    if (!kind) continue;
+    p.hp = 0;
+    p.alive = false;
+    p.burning = false;
+    io.to(room.code).emit('fall', { t: p.id, x: r2(p.x), z: r2(p.z), k: kind });
   }
 }
 
@@ -593,6 +761,7 @@ setInterval(() => {
 
     if (room.phase === 'fight') {
       stepProjectiles(room, dt);
+      stepHazards(room);
       stepFires(room, now, dt);
       checkRoundEnd(room);
     }
@@ -674,9 +843,8 @@ io.on('connection', (socket) => {
       return;
     }
     p.rejects = 0;
-    const m = Math.hypot(x, z), maxR = ARENA_R - 0.5;
-    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
-    p.x = x; p.z = z; p.rot = d.r;
+    const c = constrain(room.map, x, z, 0.55 * p.stats.size); // walls + pillars (hazards are deliberately NOT blocked)
+    p.x = c.x; p.z = c.z; p.rot = d.r;
   });
 
   socket.on('slash', (d) => {
