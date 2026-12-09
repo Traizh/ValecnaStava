@@ -195,7 +195,16 @@
 <div id="toast" class="hidden"></div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="/socket.io/socket.io.js"></script>
-<script src="/client.js"></script>
+<script>
+  // On Render (or localhost) the page and the game server share an origin.
+  // When this page is hosted elsewhere (e.g. itch.io), talk to the Render server instead.
+  (function () {
+    var h = location.hostname;
+    var same = h === 'localhost' || h === '127.0.0.1' || /\.onrender\.com$/.test(h);
+    window.SERVER_URL = same ? '' : 'https://valecnastava.onrender.com';
+    document.write('<script src="' + window.SERVER_URL + '/socket.io/socket.io.js"><\/script>');
+  })();
+</script>
+<script src="client.js"></script>
 </body>
 </html>

@@ -603,7 +603,7 @@ const S = {
   picked: false,
 };
 const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, dashT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
-const socket = io();
+const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
 
