@@ -139,7 +139,7 @@
   .ftxt { position: absolute; transform: translate(-50%, -50%); font: 900 24px 'Cinzel', serif; color: #fff;
     text-shadow: 0 2px 0 #000, 0 0 8px #000; animation: floatUp .9s ease-out forwards; white-space: nowrap; }
   .ftxt.hit { color: #ffd05a; } .ftxt.me { color: #ff6a5a; font-size: 30px; } .ftxt.heal { color: #7fe08c; }
-  .ftxt.thorns { color: #8ef07a; } .ftxt.proj { color: #7fe0ff; }
+  .ftxt.thorns { color: #8ef07a; } .ftxt.proj { color: #7fe0ff; } .ftxt.ward { color: #bfe8ff; }
   @keyframes floatUp { from { opacity: 1; margin-top: 0; } to { opacity: 0; margin-top: -70px; } }
 
   #mute { font-size: 16px; }
@@ -235,7 +235,7 @@
     <button id="btnLeaveMatch" class="ghost">Leave</button>
   </div>
   <div id="hudBottom">
-    <div class="cd"><div class="lbl"><span>SLASH</span><span>SPACE / LMB</span></div><div class="bar"><i id="cdAttack"></i></div></div>
+    <div class="cd"><div class="lbl"><span id="atkLbl">SLASH</span><span>SPACE / LMB</span></div><div class="bar"><i id="cdAttack"></i></div></div>
     <div class="cd"><div class="lbl"><span id="dashLbl">DASH</span><span>SHIFT / RMB</span></div><div class="bar"><i id="cdDash"></i></div></div>
   </div>
   <div id="controls"><b>WASD / Arrows</b> move &nbsp;·&nbsp; <b>Space / Left Click</b> slash &nbsp;·&nbsp; <b>Shift / Right Click</b> dash &nbsp;·&nbsp; <b>M</b> mute</div>

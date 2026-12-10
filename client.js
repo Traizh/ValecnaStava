@@ -90,6 +90,18 @@ const Sfx = (() => {
       tone({ f0: 1100, f1: 760, dur: 0.12, type: 'square', vol: 0.07 });
       tone({ f0: 1650, f1: 1200, dur: 0.1, type: 'triangle', vol: 0.06 });
     },
+    javelin() {
+      noise({ dur: 0.32, f0: 2600, f1: 600, q: 1.6, vol: 0.3 });
+      tone({ f0: 520, f1: 190, dur: 0.2, type: 'triangle', vol: 0.14 });
+    },
+    ward() {
+      tone({ f0: 1320, f1: 1280, dur: 0.45, type: 'sine', vol: 0.22 });
+      tone({ f0: 1980, f1: 1900, dur: 0.35, type: 'triangle', vol: 0.1, delay: 0.02 });
+    },
+    horn() {
+      tone({ f0: 196, f1: 220, dur: 0.5, type: 'sawtooth', vol: 0.16 });
+      tone({ f0: 294, f1: 330, dur: 0.45, type: 'sawtooth', vol: 0.1, delay: 0.03 });
+    },
     thorns() { tone({ f0: 1400, f1: 400, dur: 0.14, type: 'square', vol: 0.1 }); },
     dash() { noise({ dur: 0.26, f0: 350, f1: 1900, q: 0.6, vol: 0.3 }); },
     blink() {
@@ -1100,11 +1112,47 @@ class Knight {
     this.air = null;        // Heroic Leap airtime state { t, dur }
     this.launch = null;     // finisher launch (slow-mo knock-away) { x,y,z,vx,vy,vz,rot,spin }
     this.anchorN = 0; this.anchorFx = null;
+    this.ward = false; this.wardMesh = null;
+    this.stanceFx = null; this.fleetFx = null;
   }
   setInfo(p) { this.name = p.name; this.dirty = true; }
   setStats(st) {
     this.maxHp = st.maxHp; this.targetSize = st.size; this.targetSword = st.swordScale; this.dirty = true;
     this.setAnchor(st.anchor || 0);
+    this.setGear(st);
+  }
+  /** Iron Stance: iron greaves. Fleet Footwork: little wings on the boots. */
+  setGear(st) {
+    const toggle = (key, on, make) => {
+      if (on && !this[key]) {
+        this[key] = [this.hipL, this.hipR].map((hip, i) => { const m = make(i ? -1 : 1); hip.add(m); return m; });
+      } else if (!on && this[key]) {
+        this[key].forEach((m) => { m.parent.remove(m); m.geometry.dispose(); m.material.dispose(); });
+        this[key] = null;
+      }
+    };
+    toggle('stanceFx', st.ironStance > 0, () => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.36, 0.44), new THREE.MeshStandardMaterial({ color: 0x6f7480, metalness: 0.85, roughness: 0.35 }));
+      m.position.set(0, -0.44, 0.02); m.castShadow = true;
+      return m;
+    });
+    toggle('fleetFx', st.fleet > 0, (side) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.2, 0.42), new THREE.MeshStandardMaterial({ color: 0xf4f0e0, emissive: 0x6a6040, roughness: 0.6 }));
+      m.position.set(side * 0.21, -0.55, -0.14); m.rotation.x = 0.5;
+      return m;
+    });
+  }
+  /** Guardian's Aegis: a shimmering bubble while the ward is ready. */
+  setWard(on) {
+    this.ward = on;
+    if (on && !this.wardMesh) {
+      this.wardMesh = new THREE.Mesh(new THREE.SphereGeometry(1.3, 20, 14), new THREE.MeshBasicMaterial({
+        color: 0x8fd8ff, transparent: true, opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false,
+      }));
+      this.wardMesh.position.y = 1.15;
+      this.group.add(this.wardMesh);
+    }
+    if (this.wardMesh) this.wardMesh.visible = on && this.alive && !this.fallKind;
   }
   /** Heavy Anchor: dark iron shackles around the ankles, orbiting weights and a faint black aura. */
   setAnchor(n) {
@@ -1152,6 +1200,7 @@ class Knight {
   startFall(kind) {
     if (this.fallKind) return;
     this.air = null; this.launch = null;
+    if (this.wardMesh) this.wardMesh.visible = false;
     this.fallKind = kind; this.fallT = 0; this.fallY = 0; this.fallVy = kind === 'abyss' ? -1 : 0;
   }
   resetFall() {
@@ -1362,9 +1411,40 @@ function addArc(x, z, rot, reach, slot, dur, gust = 0) {
   }
 }
 
+const hornRingGeo = new THREE.RingGeometry(0.82, 1, 40).rotateX(-Math.PI / 2);
+function addShockRing(x, z, radius) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const ring = new THREE.Mesh(hornRingGeo, mat);
+  ring.position.set(x, 0.35, z);
+  ring.scale.setScalar(0.2);
+  scene.add(ring);
+  fxList.push({
+    life: 0.35, max: 0.35,
+    tick(dt) {
+      this.life -= dt;
+      const k = clamp(1 - this.life / this.max, 0, 1);
+      const sc = 0.2 + (radius - 0.2) * (1 - (1 - k) * (1 - k));
+      ring.scale.set(sc, 1, sc);
+      mat.opacity = 0.9 * (1 - k);
+      return this.life > 0;
+    },
+    dispose() { scene.remove(ring); mat.dispose(); },
+  });
+}
+
 const projMeshes = new Map();
 const fireMeshes = new Map();
 const projGeo = new THREE.RingGeometry(0.45, 1, 16, 1, -1.0, 2.0).rotateX(-Math.PI / 2);
+const javShaftGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 6).rotateZ(-Math.PI / 2);
+const javTipGeo = new THREE.ConeGeometry(0.17, 0.5, 6).rotateZ(-Math.PI / 2);
+function makeJavelinMesh() {
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(javShaftGeo, new THREE.MeshBasicMaterial({ color: 0x9a6a34 }));
+  const tip = new THREE.Mesh(javTipGeo, new THREE.MeshBasicMaterial({ color: 0xffe6a8 }));
+  tip.position.x = 1.05;
+  g.add(shaft, tip);
+  return g;
+}
 function makeProjMesh() {
   const g = new THREE.Group();
   const mat = new THREE.MeshBasicMaterial({ color: 0x7fe0ff, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
@@ -1423,7 +1503,7 @@ const S = {
   finisher: null,     // { x, z } camera focus during the finisher
   zoom: 1,            // camera distance multiplier (smoothed)
 };
-const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, nextDash: 0, lastSend: 0 };
+const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, dashCharges: 1, dashStamp: 0, lastDash: 0, javIn: 0, lastSend: 0 };
 const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
@@ -1459,7 +1539,7 @@ socket.on('room', (r) => {
     if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
     r.players.forEach((p) => {
       const k = S.knights.get(p.id);
-      if (k) { k.resetFall(); k.alive = true; k.fall = 0; k.hp = p.stats.maxHp; k.burning = false; k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot); k.dirty = true; }
+      if (k) { k.resetFall(); k.alive = true; k.fall = 0; k.hp = p.stats.maxHp; k.burning = false; k.setWard(false); k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot); k.dirty = true; }
     });
     clearWorldFx();
   }
@@ -1487,11 +1567,11 @@ socket.on('roundStart', (d) => {
       const k = S.knights.get(p.id);
       if (!k) return;
       k.resetFall();
-      k.alive = true; k.fall = 0; k.burning = false;
+      k.alive = true; k.fall = 0; k.burning = false; k.setWard(false);
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
       k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot);
-      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = L.nextDash = 0; }
+      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
     });
   }
   $('roundNum').textContent = d.round;
@@ -1578,6 +1658,8 @@ socket.on('state', (m) => {
     k.setHp(s.h);
     k.alive = !!s.a;
     k.burning = !!s.b;
+    k.setWard(!!s.w);
+    if (s.i === S.me) L.javIn = s.j || 0;
     if (s.i !== S.me) { k.target.set(s.x, 0, s.z); k.targetRot = s.r; }
     const c = S.cards[s.i];
     if (c) updateCardHp(c, k);
@@ -1588,10 +1670,11 @@ socket.on('state', (m) => {
     seenP.add(p.i);
     let o = projMeshes.get(p.i);
     if (!o) {
-      const mesh = makeProjMesh();
+      const mesh = p.t ? makeJavelinMesh() : makeProjMesh();
+      if (p.t) Sfx.javelin();
       mesh.position.set(p.x, 0.8, p.z);
       scene.add(mesh);
-      o = { mesh, tx: p.x, tz: p.z };
+      o = { mesh, tx: p.x, tz: p.z, trail: p.t ? 0xffd27a : 0x7fe0ff };
       projMeshes.set(p.i, o);
     }
     o.tx = p.x; o.tz = p.z;
@@ -1743,7 +1826,21 @@ socket.on('secondWind', (d) => {
   S.shake = Math.max(S.shake, d.t === S.me ? 0.8 : 0.3);
 });
 
-// A Shockwave Slash smashed into a pillar / rock / tree / crate.
+// Guardian's Aegis swallowed a hit.
+socket.on('ward', (d) => {
+  burst(d.x, 1.3, d.z, 0x8fd8ff, 28, 6, 4, 0.6);
+  floatText(d.x, 2.8, d.z, 'BLOCKED!', 'ward');
+  Sfx.ward();
+  S.shake = Math.max(S.shake, d.t === S.me ? 0.5 : 0.2);
+});
+
+// War Horn: an expanding ring where the dash started.
+socket.on('horn', (d) => {
+  addShockRing(d.x, d.z, d.r);
+  Sfx.horn();
+});
+
+// A Shockwave Slash or javelin smashed into a pillar / rock / tree / crate.
 socket.on('projBlock', (d) => {
   burst(d.x, 0.9, d.z, 0xcfc6b6, 14, 4, 3, 0.4);
   burst(d.x, 0.9, d.z, 0x7fe0ff, 8, 3, 2, 0.3);
@@ -1844,9 +1941,9 @@ function hideOverlay() { $('overlay').classList.add('hidden'); $('mvp').classLis
 const MAP_HINTS = {
   bridge: 'Knock your foes off the edge — a fall is fatal',
   lava_pit: 'The lava burns instantly — keep your footing',
-  pillar_maze: 'Pillars stop Shockwave slashes · Blink passes through',
-  winter_wasteland: 'Ice patches make you slide · rocks and trees block Shockwave slashes',
-  abandoned_factory: 'Conveyor belts drag you along · crates block Shockwave slashes',
+  pillar_maze: 'Pillars stop slashes and javelins · Blink passes through',
+  winter_wasteland: 'Ice patches make you slide · rocks and trees block slashes and javelins',
+  abandoned_factory: 'Conveyor belts drag you along · crates block slashes and javelins',
 };
 function showMapBanner(round, map) {
   const b = $('mapBanner');
@@ -2175,12 +2272,21 @@ function trySlash(fromMouse) {
   socket.emit('slash', { r: L.rot });
 }
 
+/** Mirror of the server's dash charges: one refills per cooldown, up to the maximum. */
+function refillDash(now) {
+  const max = S.stats.dashCharges || 1;
+  L.dashCharges = Math.min(max, L.dashCharges + (now - L.dashStamp) / (S.stats.dashCd * 1000));
+  L.dashStamp = now;
+}
+
 function tryDash(angle) {
   if (!canAct()) return;
   const now = performance.now();
-  if (now < L.nextDash || L.dashT > 0 || L.leapT > 0) return;
+  refillDash(now);
+  if (L.dashCharges < 1 || now - L.lastDash < 220 || L.dashT > 0 || L.leapT > 0) return;
   const st = S.stats;
-  L.nextDash = now + st.dashCd * 1000;
+  L.dashCharges -= 1;
+  L.lastDash = now;
   let a = angle;
   if (a === null || a === undefined) {
     const mv = moveVector();
@@ -2227,7 +2333,7 @@ function updateLocal(dt, nowMs) {
   let want = null;
   if (S.mouseWorld && nowMs - S.mouse.lastMove < 2000) want = mouseAngle();
   else if (mv.len > 0) want = Math.atan2(mv.x, mv.z);
-  if (want !== null) L.rot = lerpAngle(L.rot, want, 1 - Math.exp(-dt * 16));
+  if (want !== null) L.rot = lerpAngle(L.rot, want, 1 - Math.exp(-dt * 16 * (st.turnMul || 1)));   // Fleet Footwork turns faster
 
   if (S.keys.Space || S.mouse.down) trySlash(S.mouse.down);
 
@@ -2251,12 +2357,11 @@ function updateLocal(dt, nowMs) {
   const airborne = L.leapT > 0;
   const map = S.map;
   const onIce = !airborne && iceAt(map, L.x, L.z);
-  const grip = st.iceGrip || 0;                      // Frostwalker Cleats
   if (free) {
     if (onIce) L.slide = 0.45;                       // stay in "slippery" mode briefly after leaving the ice
     if (L.slide > 0) {
       L.slide -= dt;
-      const rate = onIce ? lerp((map && map.slide) || 3, 14, grip) : 14;   // low rate = slow to steer / stop = slides
+      const rate = onIce ? ((map && map.slide) || 3) * (st.turnMul || 1) : 14;   // low rate = slow to steer / stop = slides
       const f = 1 - Math.exp(-dt * rate);
       L.vx += (vx - L.vx) * f; L.vz += (vz - L.vz) * f;
       vx = L.vx; vz = L.vz;
@@ -2268,11 +2373,11 @@ function updateLocal(dt, nowMs) {
     if (onIce) L.slide = 0.45;
   }
   if (slowK < 1 && Math.random() < 0.12) emit(L.x + rand(-0.4, 0.4), rand(0.4, 1.6), L.z + rand(-0.4, 0.4), rand(-0.3, 0.3), rand(0, 0.8), rand(-0.3, 0.3), 0x9fe8ff, 0.5, 1);
-  const kd = onIce ? lerp(3, 7, grip) : 7;           // knockback also slides further on ice
+  const kd = onIce ? 3 : 7;                          // knockback also slides further on ice
   L.kx *= Math.exp(-dt * kd); L.kz *= Math.exp(-dt * kd);
   // conveyor belts: smoothly accelerate towards the belt velocity, ease off when stepping away
   const belt = airborne ? null : beltAt(map, L.x, L.z);
-  const bs = belt ? (map.beltSpeed || 0) * (st.beltMul == null ? 1 : st.beltMul) : 0;   // Magnet Boots
+  const bs = belt ? (map.beltSpeed || 0) : 0;
   const bf = 1 - Math.exp(-dt * (belt ? 9 : 5));
   L.bx += ((belt ? belt.dx * bs : 0) - L.bx) * bf;
   L.bz += ((belt ? belt.dz * bs : 0) - L.bz) * bf;
@@ -2346,7 +2451,7 @@ function updateFx(dt) {
     o.mesh.position.x = lerp(o.mesh.position.x, o.tx, 1 - Math.exp(-dt * 24));
     o.mesh.position.z = lerp(o.mesh.position.z, o.tz, 1 - Math.exp(-dt * 24));
     o.mesh.position.y = 0.8;
-    if (Math.random() < 0.7) emit(o.mesh.position.x, 0.8, o.mesh.position.z, rand(-1, 1), rand(0, 1.2), rand(-1, 1), 0x7fe0ff, 0.35);
+    if (Math.random() < 0.7) emit(o.mesh.position.x, 0.8, o.mesh.position.z, rand(-1, 1), rand(0, 1.2), rand(-1, 1), o.trail, 0.35);
   }
   for (const [, o] of fireMeshes) {
     const t = S.time;
@@ -2365,11 +2470,14 @@ function updateFx(dt) {
 function updateHudDynamic(nowMs) {
   if (S.mode !== 'match' || !S.stats) return;
   const a = clamp(1 - (L.nextSlash - nowMs) / (S.stats.attackCd * 1000), 0, 1);
-  const d = clamp(1 - (L.nextDash - nowMs) / (S.stats.dashCd * 1000), 0, 1);
+  refillDash(nowMs);
+  const max = S.stats.dashCharges || 1;
+  const d = L.dashCharges >= max ? 1 : L.dashCharges % 1;   // progress towards the next charge
   const ca = $('cdAttack'), cd = $('cdDash');
-  $('dashLbl').textContent = S.stats.leap > 0 ? 'LEAP' : 'DASH';
+  $('dashLbl').textContent = (S.stats.leap > 0 ? 'LEAP' : 'DASH') + (max > 1 ? ` ×${Math.floor(L.dashCharges)}` : '');
+  $('atkLbl').textContent = S.stats.javelin > 0 && L.javIn ? `SLASH · 🔱${L.javIn}` : 'SLASH';
   ca.style.width = `${a * 100}%`; ca.classList.toggle('cool', a < 1);
-  cd.style.width = `${d * 100}%`; cd.classList.toggle('cool', d < 1);
+  cd.style.width = `${d * 100}%`; cd.classList.toggle('cool', L.dashCharges < 1);
   if (!$('overlay').classList.contains('hidden') && !$('timerWrap').classList.contains('hidden')) {
     const left = clamp((S.overlayEnd - nowMs) / S.overlayTotal, 0, 1);
     $('timerBar').style.width = `${left * 100}%`;

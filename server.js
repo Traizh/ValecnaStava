@@ -76,12 +76,16 @@ const UPGRADES = [
   { id: 'blink',      name: 'Blink Step',        icon: '🔥', desc: 'Dash teleports forward and leaves a damaging fire trail.' },
   { id: 'anchor',     name: 'Heavy Anchor',      icon: '⚓', desc: 'Take 60% less knockback (×0.4 per stack). Wreathed in dark iron.' },
   { id: 'gust',       name: 'Gust Slash',        icon: '🌪️', desc: 'Your hits knock foes back twice as far, but sword damage is -15%.' },
-  { id: 'frostwalker', name: 'Frostwalker Cleats', icon: '⛸️', desc: 'Spiked soles: grip the ice. Ice patches barely make you slide (stacks to full traction).' },
-  { id: 'magboots',   name: 'Magnet Boots',      icon: '🧲', desc: 'Conveyor belts push you 65% less (×0.35 per stack).' },
+  { id: 'ironstance', name: 'Iron Stance',       icon: '🗿', desc: 'Take 30% less knockback and 10% less damage.' },
+  { id: 'fleet',      name: 'Fleet Footwork',    icon: '💨', desc: '+15% movement speed, with sharper turning and acceleration.' },
   { id: 'frostbite',  name: 'Frostbite Edge',    icon: '🧊', desc: 'Your hits chill foes: 30% slower for 1.6s (stacks stronger and longer).' },
   { id: 'secondwind', name: 'Second Wind',       icon: '🕊️', desc: 'Once per round, a killing blow leaves you alive with 20% health. +1 charge per stack.' },
   { id: 'executioner', name: "Executioner's Axe", icon: '🪓', desc: '+35% damage against foes below 40% health (per stack).' },
   { id: 'leap',       name: 'Heroic Leap',       icon: '🦅', desc: 'Dash becomes an airborne leap: soar over lava, bridge gaps and pillars. Stacks leap farther.' },
+  { id: 'javelin',    name: "Hunter's Javelin",  icon: '🔱', desc: 'Every 3rd swing hurls a long-range javelin that pierces through foes.' },
+  { id: 'twinstride', name: 'Twin Stride',       icon: '🌀', desc: '+1 stored dash charge. Works with Blink Step and Heroic Leap.' },
+  { id: 'aegis',      name: "Guardian's Aegis",  icon: '💠', desc: 'A ward blocks one sword or projectile hit, then recharges in 7s.' },
+  { id: 'warhorn',    name: 'War Horn',          icon: '📯', desc: 'Every dash, blink or leap blasts nearby foes away for light damage.' },
 ];
 const UPGRADE_IDS = UPGRADES.map((u) => u.id);
 
@@ -91,10 +95,15 @@ function computeStats(up) {
   const shock = n('shockwave');
   const blink = n('blink');
   const leap = n('leap');
+  const stance = n('ironstance');
+  const fleet = n('fleet');
+  const javelin = n('javelin');
+  const aegis = n('aegis');
+  const horn = n('warhorn');
   return {
     swordScale: 1 + 0.5 * n('goliath'),
     reach: BASE.reach * (1 + 0.5 * n('goliath')),
-    speed: BASE.speed * (1 + 0.3 * n('zephyr')),
+    speed: BASE.speed * (1 + 0.3 * n('zephyr') + 0.15 * fleet),
     dashCd: BASE.dashCd * Math.pow(0.75, n('zephyr')) * (leap ? 1.4 : 1),
     maxHp: Math.round(BASE.hp * (1 + 0.5 * n('juggernaut'))),
     size: 1 + 0.2 * n('juggernaut'),
@@ -110,15 +119,27 @@ function computeStats(up) {
     dashDist: blink ? BASE.blinkDist : BASE.dashDist,
     // --- map-synergy upgrades ---
     anchor: n('anchor'),
-    kbIn: Math.pow(0.4, n('anchor')),            // Heavy Anchor: never reaches 0
+    kbIn: Math.pow(0.4, n('anchor')) * Math.pow(0.7, stance),   // Heavy Anchor + Iron Stance: never reaches 0
     gust: n('gust'),
     kbOut: 1 + n('gust'),                        // Gust Slash: +100% knockback per stack
     leap,                                        // Heroic Leap replaces the dash (takes priority over Blink Step)
     leapDist: BASE.leapDist + Math.max(0, leap - 1),
     leapDur: BASE.leapDur,
-    // --- winter / factory / utility upgrades ---
-    iceGrip: 1 - Math.pow(0.35, n('frostwalker')),   // 0 = slides like everyone, ->1 = full traction on ice
-    beltMul: Math.pow(0.35, n('magboots')),          // conveyor push multiplier
+    // --- universal upgrades ---
+    ironStance: stance,
+    dmgTaken: Math.pow(0.9, stance),                 // incoming damage multiplier
+    fleet,
+    turnMul: 1 + 0.6 * fleet,                        // turning / ice acceleration (movement is client-owned)
+    javelin,
+    javelinDmg: javelin ? 18 * (1 + 0.5 * (javelin - 1)) : 0,
+    dashCharges: 1 + n('twinstride'),
+    aegis,
+    aegisCd: aegis ? 7 * Math.pow(0.75, aegis - 1) : 0,
+    horn,
+    hornR: horn ? 3.6 * (1 + 0.25 * (horn - 1)) : 0,
+    hornKb: horn ? 13 * (1 + 0.25 * (horn - 1)) : 0,
+    hornDmg: horn ? 6 : 0,
+    // --- utility upgrades ---
     frost: n('frostbite'),
     frostSlow: n('frostbite') ? Math.min(0.6, 0.3 + 0.1 * (n('frostbite') - 1)) : 0,
     frostDur: n('frostbite') ? 1.6 + 0.4 * (n('frostbite') - 1) : 0,
@@ -131,6 +152,10 @@ function computeStats(up) {
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
+const JAVELIN_EVERY = 3;       // Hunter's Javelin: thrown on every Nth swing
+const JAVELIN_SPEED = 20;
+const JAVELIN_RANGE = 14;
+
 const rooms = new Map();
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -482,6 +507,10 @@ function makePlayer(id, name, slot) {
     airUntil: 0,
     lastAttacker: null,
     lastAttackAt: 0,
+    dashCharges: stats.dashCharges,   // Twin Stride: stored dashes (fractional while refilling)
+    dashStamp: 0,
+    swings: 0,                        // Hunter's Javelin counter
+    wardReadyAt: 0,                   // Guardian's Aegis
   };
 }
 
@@ -624,6 +653,10 @@ function startRound(room) {
     p.lastAttacker = null;
     p.lastAttackAt = 0;
     p.winds = 0;
+    p.dashCharges = p.stats.dashCharges;
+    p.dashStamp = now;
+    p.swings = 0;
+    p.wardReadyAt = 0;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
@@ -879,6 +912,14 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (!tgt.alive) return;
   // Executioner's Axe: bonus damage against wounded foes.
   if (atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.exec > 0 && tgt.hp / tgt.stats.maxHp < 0.4) dmg *= atk.stats.execMul;
+  // Guardian's Aegis: swallow one direct hit completely (no damage, knockback or chill).
+  const now = Date.now();
+  if (tgt.stats.aegis > 0 && kind !== 'thorns' && now >= tgt.wardReadyAt) {
+    tgt.wardReadyAt = now + tgt.stats.aegisCd * 1000;
+    io.to(room.code).emit('ward', { t: tgt.id, x: r2(tgt.x), z: r2(tgt.z) });
+    return;
+  }
+  dmg *= tgt.stats.dmgTaken;   // Iron Stance
   const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
 
@@ -898,7 +939,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
 
   // Knockback: big knights resist it, Heavy Anchor cuts it (x0.4 per stack), Gust Slash multiplies it (+100% per stack).
-  let kb = (kind === 'proj' ? 6 : BASE.knock) / tgt.stats.size;
+  let kb = (kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : BASE.knock) / tgt.stats.size;
   kb *= tgt.stats.kbIn;
   if (atk) kb *= atk.stats.kbOut;
   const frosty = !!(atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.frost > 0);
@@ -920,7 +961,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
 
   // Thorns: reflect part of MELEE damage back to the attacker.
   if (kind === 'melee' && atk && atk.id !== tgt.id && atk.alive && tgt.stats.thorns > 0) {
-    const refl = dmg * tgt.stats.thorns;
+    const refl = dmg * tgt.stats.thorns * atk.stats.dmgTaken;
     const reflDealt = Math.min(refl, atk.hp);
     atk.hp = Math.max(0, atk.hp - refl);
     tgt.mstats.totalDamageDealt += reflDealt;
@@ -973,16 +1014,49 @@ function doSlash(room, p, rot) {
       dmg: s.shockDmg,
     });
   }
+  if (s.javelin > 0 && p.alive) {
+    p.swings = (p.swings + 1) % JAVELIN_EVERY;
+    if (p.swings === 0) {
+      room.projectiles.push({
+        id: room.nextId++, owner: p.id, javelin: true,
+        x: p.x + fx * 1.0, z: p.z + fz * 1.0,
+        vx: fx * JAVELIN_SPEED, vz: fz * JAVELIN_SPEED,
+        life: JAVELIN_RANGE / JAVELIN_SPEED,
+        dmg: s.javelinDmg,
+        hit: new Set(),   // pierces: each knight is hit once
+      });
+    }
+  }
   checkRoundEnd(room);
+}
+
+/** War Horn: blast every foe around the spot the dash started from. */
+function warHorn(room, p, x, z) {
+  const s = p.stats;
+  io.to(room.code).emit('horn', { id: p.id, x: r2(x), z: r2(z), r: r2(s.hornR) });
+  for (const t of room.players.values()) {
+    if (t === p || !t.alive) continue;
+    const dx = t.x - x, dz = t.z - z, d = Math.hypot(dx, dz);
+    if (d > s.hornR + 0.55 * t.stats.size) continue;
+    const ux = d > 0.001 ? dx / d : Math.sin(p.rot), uz = d > 0.001 ? dz / d : Math.cos(p.rot);
+    applyDamage(room, p, t, s.hornDmg, ux, uz, 'horn');
+  }
 }
 
 function doDash(room, p, rot) {
   const now = Date.now();
   if (room.phase !== 'fight' || !p.alive) return;
   const s = p.stats;
-  if (now - p.lastDash < s.dashCd * 1000 * 0.8) return;
+  if (now < p.airUntil - 250) return;        // no second dash while still mid-leap
+  if (now - p.lastDash < 100) return;
+  // Dash charges refill one per cooldown. The 0.8 threshold is the same latency slack as before.
+  p.dashCharges = Math.min(s.dashCharges, p.dashCharges + (now - p.dashStamp) / (s.dashCd * 1000));
+  p.dashStamp = now;
+  if (p.dashCharges < 0.8) return;
+  p.dashCharges -= 1;
   p.lastDash = now;
   p.mstats.dashesUsed++;
+  const ox = p.x, oz = p.z;
 
   if (s.leap > 0) {
     // Heroic Leap replaces the dash. The client drives the parabolic arc; the server only has to know that this
@@ -990,10 +1064,7 @@ function doDash(room, p, rot) {
     p.rot = rot;
     p.airUntil = now + s.leapDur * 1000 + 150;
     io.to(room.code).emit('leapFx', { id: p.id, rot: r2(rot), x: r2(p.x), z: r2(p.z), dur: s.leapDur, dist: r2(s.leapDist) });
-    return;
-  }
-
-  if (s.blink > 0) {
+  } else if (s.blink > 0) {
     const fx = Math.sin(rot), fz = Math.cos(rot);
     const sx = p.x, sz = p.z;
     // Blink ignores pillars on the way, but never lands inside one or in a deadly hazard.
@@ -1016,6 +1087,11 @@ function doDash(room, p, rot) {
     p.rot = rot;
     io.to(room.code).emit('dashFx', { id: p.id, rot: r2(rot), x: r2(p.x), z: r2(p.z) });
   }
+
+  if (s.horn > 0) {
+    warHorn(room, p, ox, oz);
+    checkRoundEnd(room);
+  }
 }
 
 function stepProjectiles(room, dt) {
@@ -1030,9 +1106,10 @@ function stepProjectiles(room, dt) {
     if (!remove) {
       const spd = Math.hypot(pr.vx, pr.vz) || 1;
       for (const t of room.players.values()) {
-        if (!t.alive || t.id === pr.owner) continue;
+        if (!t.alive || t.id === pr.owner || (pr.hit && pr.hit.has(t.id))) continue;
         if (Math.hypot(t.x - pr.x, t.z - pr.z) < 0.75 + 0.5 * t.stats.size) {
           applyDamage(room, room.players.get(pr.owner) || null, t, pr.dmg, pr.vx / spd, pr.vz / spd, 'proj');
+          if (pr.hit) { pr.hit.add(t.id); continue; }
           remove = true;
           break;
         }
@@ -1078,7 +1155,7 @@ function stepFires(room, now, dt) {
     }
     if (best > 0) {
       p.burning = true;
-      const dmg = best * dt;
+      const dmg = best * dt * p.stats.dmgTaken;
       const dealt = Math.min(dmg, p.hp);
       p.hp = Math.max(0, p.hp - dmg);
       p.mstats.damageTaken += dealt;
@@ -1115,8 +1192,10 @@ setInterval(() => {
       ps: [...room.players.values()].map((p) => ({
         i: p.id, x: r2(p.x), z: r2(p.z), r: r2(p.rot),
         h: Math.ceil(p.hp), a: p.alive ? 1 : 0, b: p.burning ? 1 : 0,
+        w: p.alive && p.stats.aegis > 0 && now >= p.wardReadyAt ? 1 : 0,
+        j: p.stats.javelin > 0 ? JAVELIN_EVERY - p.swings : 0,   // swings left until the next javelin
       })),
-      pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)) })),
+      pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)), t: p.javelin ? 1 : 0 })),
       fr: room.fires.map((f) => ({ i: f.id, x: r2(f.x), z: r2(f.z), l: r2((f.expire - now) / 1000) })),
     });
   }
