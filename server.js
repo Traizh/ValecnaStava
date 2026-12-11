@@ -188,7 +188,7 @@ function spawnFor(slot) {
 /* Arena layouts (map variants)                                       */
 /* ------------------------------------------------------------------ */
 const TAU = Math.PI * 2;
-const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze', 'winter_wasteland', 'abandoned_factory'];
+const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze', 'winter_wasteland', 'abandoned_factory', 'sunken_ruins', 'battlements'];
 const EDGE_TOL = 0.1; // how far a knight's centre may overhang an edge before falling
 
 // Pillar Maze: staggered grid of stone pillars (centre left open for the brawl).
@@ -268,6 +268,88 @@ function buildFactory() {
   };
 }
 
+/* ---- The Sunken Ruins: central courtyard + dais, four outer quadrants on narrow walkways, water all around ---- */
+const RUINS = { courtR: 5, innerR: 7, outerR: 12.8, daisR: 2.4, quadHalf: 0.62, walkHalf: 0.9, firstWarn: 15000, every: 10000, warnFor: 2500 };
+const quadAngle = (q) => Math.PI / 4 + q * (Math.PI / 2);   // 0 = SE, 1 = NE, 2 = NW, 3 = SW (as seen on screen)
+
+function buildRuins() {
+  const spawns = shuffle([0, 1, 2, 3]).slice(0, 3).map((q) => ({ x: r2(Math.sin(quadAngle(q)) * 10), z: r2(Math.cos(quadAngle(q)) * 10) }));
+  return {
+    type: 'sunken_ruins', name: 'The Sunken Ruins',
+    courtR: RUINS.courtR, innerR: RUINS.innerR, outerR: RUINS.outerR, daisR: RUINS.daisR, quadHalf: RUINS.quadHalf, walkHalf: RUINS.walkHalf,
+    sunk: [false, false, false, false], sinking: null, sinkAt: 0, nextWarn: RUINS.firstWarn, spawns,
+  };
+}
+
+/** Is there stone under this point? (a sunken quadrant takes its walkway down with it) */
+function ruinsSolid(map, x, z) {
+  const d = Math.hypot(x, z);
+  if (d <= map.courtR + EDGE_TOL) return true;
+  for (let q = 0; q < 4; q++) {
+    if (map.sunk[q]) continue;
+    const a = quadAngle(q), s = Math.sin(a), c = Math.cos(a);
+    const along = x * s + z * c, across = x * c - z * s;
+    if (along >= map.courtR - 0.5 && along <= map.innerR + 0.5 && Math.abs(across) <= map.walkHalf + EDGE_TOL) return true;
+    if (d >= map.innerR - EDGE_TOL && d <= map.outerR + EDGE_TOL && Math.acos(clamp(along / d, -1, 1)) <= map.quadHalf + EDGE_TOL / d) return true;
+  }
+  return false;
+}
+
+/* ---- The Siege Battlements: wall-top with open flanks, two tar pools and two catapult pads ---- */
+function buildBattlements() {
+  const hx = 13, hz = 8;
+  const g = Math.random() < 0.5 ? 1 : -1, f = Math.random() < 0.5 ? 1 : -1;   // random mirrors
+  const crates = [];
+  // flank merlons: solid cover. Everything between them is an open drop.
+  for (const side of [-1, 1]) for (const z of [-7, 0, 7]) crates.push({ x: side * (hx - 0.5), z, hx: 0.5, hz: 1.0, h: 1.4 });
+  return {
+    type: 'battlements', name: 'The Siege Battlements', hx, hz, crates,
+    circles: [{ x: -3.5 * g, z: 7.3 * f, r: 0.7 }, { x: 3.5 * g, z: -7.3 * f, r: 0.7 }],   // braziers
+    tar: [{ x: -3.5 * g, z: 4.6 * f, r: 2.0 }, { x: 3.5 * g, z: -4.6 * f, r: 2.0 }],
+    tarSlow: 0.45,
+    pads: [{ x: -9.2, z: 0, r: 1.15, tx: -1.4, tz: 0 }, { x: 9.2, z: 0, r: 1.15, tx: 1.4, tz: 0 }],
+    launchDur: 0.9,
+    spawns: [{ x: -8.5 * g, z: -4.5 * f }, { x: 8.5 * g, z: 4.5 * f }, { x: -8.5 * g, z: 4.5 * f }],
+  };
+}
+const inTar = (map, x, z) => !!(map && map.tar && map.tar.some((t) => Math.hypot(x - t.x, z - t.z) < t.r));
+
+/** Timed and trigger-based arena mechanics (only runs while the round is being fought). */
+function stepArena(room, now) {
+  const map = room.map;
+  if (!map) return;
+  if (map.type === 'sunken_ruins') {
+    if (map.sinking !== null && now >= map.sinkAt) {
+      const q = map.sinking;
+      map.sunk[q] = true;
+      map.sinking = null;
+      room.fires = room.fires.filter((f) => !hazardAt(map, f.x, f.z));
+      io.to(room.code).emit('collapse', { q });
+    }
+    if (map.sinking === null && now - room.fightAt >= map.nextWarn) {
+      map.nextWarn += RUINS.every;
+      const standing = [0, 1, 2, 3].filter((q) => !map.sunk[q]);
+      if (standing.length) {
+        map.sinking = standing[Math.floor(Math.random() * standing.length)];
+        map.sinkAt = now + RUINS.warnFor;
+        io.to(room.code).emit('tremor', { q: map.sinking, delay: RUINS.warnFor / 1000 });
+      }
+    }
+  }
+  if (map.type === 'battlements') {
+    for (const p of room.players.values()) {
+      const grounded = p.alive && now >= p.airUntil;
+      p.mired = grounded && inTar(map, p.x, p.z);
+      if (!grounded || now - p.padAt < 1500) continue;
+      const i = map.pads.findIndex((pad) => Math.hypot(p.x - pad.x, p.z - pad.z) < pad.r);
+      if (i < 0) continue;
+      p.padAt = now;
+      p.airUntil = now + map.launchDur * 1000 + 150;   // airborne: clears tar, blocks and drops until touchdown
+      io.to(room.code).emit('launch', { id: p.id, i, tx: map.pads[i].tx, tz: map.pads[i].tz, dur: map.launchDur });
+    }
+  }
+}
+
 /** Solid obstacles shared by both new maps: circles (rocks / tree trunks) and axis-aligned boxes (crates). */
 function pushOutOfSolids(map, x, z, r) {
   let moved = false;
@@ -283,7 +365,8 @@ function pushOutOfSolids(map, x, z, r) {
       else {   // centre ended up inside the crate (huge frame step): leave through the nearest side that is not a wall
         const c = [[b.x + b.hx + r, z], [b.x - b.hx - r, z], [x, b.z + b.hz + r], [x, b.z - b.hz - r]]
           .sort((p, q) => Math.hypot(p[0] - x, p[1] - z) - Math.hypot(q[0] - x, q[1] - z));
-        const free = c.find((p) => { const f = fitBounds(map, p[0], p[1]); return Math.abs(f.x - p[0]) < 1e-6 && Math.abs(f.z - p[1]) < 1e-6; }) || c[0];
+        const free = c.find((p) => { if (map.type === 'battlements' && Math.abs(p[0]) > map.hx) return false;   // never shove a knight off the wall
+          const f = fitBounds(map, p[0], p[1]); return Math.abs(f.x - p[0]) < 1e-6 && Math.abs(f.z - p[1]) < 1e-6; }) || c[0];
         x = free[0]; z = free[1];
       }
       moved = true;
@@ -297,6 +380,7 @@ function fitBounds(map, x, z) {
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
   }
+  if (map.type === 'battlements') return { x: clamp(x, -map.hx - 3, map.hx + 3), z: clamp(z, -map.hz + 0.5, map.hz - 0.5) };   // flanks are open
   const lim = map.half - 0.5;
   return { x: clamp(x, -lim, lim), z: clamp(z, -lim, lim) };
 }
@@ -334,6 +418,8 @@ function buildMap(type) {
   }
   if (type === 'winter_wasteland') return buildWinter();
   if (type === 'abandoned_factory') return buildFactory();
+  if (type === 'sunken_ruins') return buildRuins();
+  if (type === 'battlements') return buildBattlements();
   const f = Math.random() < 0.5 ? 1 : -1;
   return {
     type: 'pillar_maze', name: 'The Pillar Maze',
@@ -347,7 +433,7 @@ function pickMapType(prev) {
   return pool[Math.floor(Math.random() * pool.length)];
 }
 
-/** 'abyss' | 'lava' | null — is this point deadly? (bridge: off the stone; lava: inside the pool) */
+/** 'abyss' | 'lava' | 'water' | null — is this point deadly? (bridge: off the stone; lava: inside the pool) */
 function hazardAt(map, x, z) {
   if (!map) return null;
   if (map.type === 'bridge') {
@@ -357,6 +443,8 @@ function hazardAt(map, x, z) {
     return 'abyss';
   }
   if (map.type === 'lava_pit') return Math.hypot(x, z) < map.lavaR ? 'lava' : null;
+  if (map.type === 'sunken_ruins') return ruinsSolid(map, x, z) ? null : 'water';
+  if (map.type === 'battlements') return Math.abs(x) > map.hx + EDGE_TOL ? 'abyss' : null;
   return null;
 }
 
@@ -375,7 +463,12 @@ function constrain(map, x, z, r, air) {
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
   }
-  if (map.type === 'winter_wasteland' || map.type === 'abandoned_factory') {
+  if (map.type === 'sunken_ruins') {
+    const m = Math.hypot(x, z), maxR = map.outerR + 3;     // sanity envelope only: the water kills long before
+    if (m > maxR) { x *= maxR / m; z *= maxR / m; }
+    return { x, z };
+  }
+  if (map.type === 'winter_wasteland' || map.type === 'abandoned_factory' || map.type === 'battlements') {
     let c = fitBounds(map, x, z);
     if (air) return c;        // airborne (Heroic Leap): sails over rocks, trees and crates
     for (let pass = 0; pass < 3; pass++) {
@@ -422,6 +515,11 @@ function projectileBlock(map, x, z) {
     if (Math.abs(x) > map.half + 1 || Math.abs(z) > map.half + 1) return 'out';
     for (const b of map.crates) if (Math.abs(x - b.x) < b.hx && Math.abs(z - b.z) < b.hz) return 'pillar';
     return null;
+  }
+  if (map.type === 'battlements') {
+    if (Math.abs(x) > map.hx + 3 || Math.abs(z) > map.hz + 0.5) return 'out';
+    const stone = map.crates.some((b) => Math.abs(x - b.x) < b.hx && Math.abs(z - b.z) < b.hz);
+    return stone || map.circles.some((c) => Math.hypot(x - c.x, z - c.z) < c.r) ? 'pillar' : null;
   }
   if (map.type === 'bridge') return (Math.abs(x) > map.bound.hx + 1.5 || Math.abs(z) > map.bound.hz + 1.5) ? 'out' : null;
   return Math.hypot(x, z) > map.outerR + 1 ? 'out' : null;
@@ -511,6 +609,10 @@ function makePlayer(id, name, slot) {
     dashStamp: 0,
     swings: 0,                        // Hunter's Javelin counter
     wardReadyAt: 0,                   // Guardian's Aegis
+    mired: false,                     // standing in tar
+    padAt: 0,                         // last catapult launch
+    inputAt: 0,
+    hitAt: 0,
   };
 }
 
@@ -657,12 +759,17 @@ function startRound(room) {
     p.dashStamp = now;
     p.swings = 0;
     p.wardReadyAt = 0;
+    p.mired = false;
+    p.padAt = 0;
+    p.inputAt = 0;
+    p.hitAt = 0;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
   schedule(room, COUNTDOWN_MS, () => {
     room.phase = 'fight';
     room.lastTick = Date.now();
+    room.fightAt = room.lastTick;
     io.to(room.code).emit('fight');
   });
 }
@@ -920,6 +1027,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     return;
   }
   dmg *= tgt.stats.dmgTaken;   // Iron Stance
+  tgt.hitAt = now;
   const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
 
@@ -1122,7 +1230,7 @@ function stepProjectiles(room, dt) {
 /** Authoritative ring-out / lava detection for the active layout. */
 function stepHazards(room) {
   const map = room.map;
-  if (!map || (map.type !== 'bridge' && map.type !== 'lava_pit')) return;
+  if (!map || !['bridge', 'lava_pit', 'sunken_ruins', 'battlements'].includes(map.type)) return;
   const now = Date.now();
   for (const p of room.players.values()) {
     if (!p.alive) continue;
@@ -1183,6 +1291,7 @@ setInterval(() => {
 
     if (room.phase === 'fight') {
       stepProjectiles(room, dt);
+      stepArena(room, now);
       stepHazards(room);
       stepFires(room, now, dt);
       checkRoundEnd(room);
@@ -1191,7 +1300,7 @@ setInterval(() => {
     io.to(room.code).emit('state', {
       ps: [...room.players.values()].map((p) => ({
         i: p.id, x: r2(p.x), z: r2(p.z), r: r2(p.rot),
-        h: Math.ceil(p.hp), a: p.alive ? 1 : 0, b: p.burning ? 1 : 0,
+        h: Math.ceil(p.hp), m: p.mired && p.alive ? 1 : 0, a: p.alive ? 1 : 0, b: p.burning ? 1 : 0,
         w: p.alive && p.stats.aegis > 0 && now >= p.wardReadyAt ? 1 : 0,
         j: p.stats.javelin > 0 ? JAVELIN_EVERY - p.swings : 0,   // swings left until the next javelin
       })),
@@ -1276,6 +1385,15 @@ io.on('connection', (socket) => {
       return;
     }
     p.rejects = 0;
+    // Hot tar is enforced here too: a knight who has been wading cannot cover ground faster than the slow allows.
+    // (Dashes and fresh knockback are exempt, and the allowance is generous enough to absorb network jitter.)
+    const map = room.map;
+    if (now >= p.airUntil && now - p.lastDash > 500 && now - p.hitAt > 800 && inTar(map, p.x, p.z) && inTar(map, x, z)) {
+      const max = p.stats.speed * map.tarSlow * Math.min(0.5, (now - p.inputAt) / 1000) * 1.5 + 0.25;
+      const step = Math.hypot(x - p.x, z - p.z);
+      if (step > max) { x = p.x + ((x - p.x) / step) * max; z = p.z + ((z - p.z) / step) * max; }
+    }
+    p.inputAt = now;
     const c = constrain(room.map, x, z, 0.55 * p.stats.size, now < p.airUntil); // walls + pillars (hazards are deliberately NOT blocked; airborne = no pillars)
     p.x = c.x; p.z = c.z; p.rot = d.r;
   });
