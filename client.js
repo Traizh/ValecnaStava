@@ -2165,17 +2165,20 @@ socket.on('offers', (d) => {
     $('ovSub').textContent = '3 wins in a row! Claim your relic.';
     Sfx.legendary();
   }
-  d.offers.forEach((id) => {
+  if (d.bonus) $('ovSub').textContent += ' Lucky: a bonus card this time! Pick one.';
+  d.offers.forEach((id, i) => {
     const u = UPG_BY[id];
     if (!u) return;
     const owned = (S.room && S.room.players.find((p) => p.id === S.me)?.up[id]) || 0;
     const el = document.createElement('div');
-    el.className = d.legendary ? 'card legendary' : 'card';
+    const bonus = d.bonus && i === d.offers.length - 1;   // the extra, fourth card
+    el.className = d.legendary ? 'card legendary' : bonus ? 'card bonus' : 'card';
     el.innerHTML = '<div class="ic"></div><div class="nm"></div><div class="ds"></div><div class="st"></div>';
     el.querySelector('.ic').textContent = u.icon;
     el.querySelector('.nm').textContent = u.name;
     el.querySelector('.ds').textContent = u.desc;
     el.querySelector('.st').textContent = u.legendary ? 'LEGENDARY' : owned ? `OWNED ×${owned} → ×${owned + 1}` : 'NEW';
+    if (bonus) el.querySelector('.st').textContent = `🍀 BONUS · ${el.querySelector('.st').textContent}`;
     el.addEventListener('click', () => {
       if (S.picked) return;
       S.picked = true;

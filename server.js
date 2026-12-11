@@ -94,6 +94,7 @@ const UPGRADES = [
 const UPGRADE_IDS = UPGRADES.filter((u) => !u.legendary).map((u) => u.id);
 const LEGENDARY_IDS = UPGRADES.filter((u) => u.legendary).map((u) => u.id);
 const STREAK_FOR_LEGENDARY = 3;
+const BONUS_CARD_CHANCE = 0.3;   // chance that a loser is shown 4 cards instead of 3 (still picks only one)
 
 /** Derive every gameplay number from the stack counts of a player's upgrades. */
 function computeStats(up) {
@@ -807,13 +808,13 @@ function checkRoundEnd(room) {
   endRound(room, alive[0] || null);
 }
 
-function pickOffers() {
+function pickOffers(count) {
   const pool = UPGRADE_IDS.slice();
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
-  return pool.slice(0, 3);
+  return pool.slice(0, count);
 }
 
 function endRound(room, winner) {
@@ -865,7 +866,7 @@ function concludeRound(room, winnerId, scores) {
   // Self-balancing: the LOSERS choose an upgrade. The winner gets nothing, unless this completes a winning streak.
   const losers = [...room.players.values()].filter((p) => p !== winner);
   room.pending = new Set(losers.map((p) => p.id));
-  for (const l of losers) l.offers = pickOffers();
+  for (const l of losers) l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3);   // rolled per player
 
   let legend = null;
   if (winner && winner.streak >= STREAK_FOR_LEGENDARY) {
@@ -887,7 +888,7 @@ function concludeRound(room, winnerId, scores) {
     legendaryFor: legend ? legend.id : null,
     timeout: UPGRADE_MS / 1000,
   });
-  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, timeout: UPGRADE_MS / 1000 });
+  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, timeout: UPGRADE_MS / 1000 });
   if (legend) io.to(legend.id).emit('offers', { offers: legend.offers, legendary: true, timeout: UPGRADE_MS / 1000 });
   emitRoom(room);
 

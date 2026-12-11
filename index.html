@@ -135,6 +135,10 @@
   @keyframes legendGlow { from { box-shadow: 0 0 14px rgba(255,190,50,.45); } to { box-shadow: 0 0 46px rgba(255,200,60,.95), inset 0 0 24px rgba(255,200,60,.25); } }
   .upg.legend { border-color: #ffcf4a; background: rgba(255,190,50,.28); box-shadow: 0 0 8px rgba(255,200,60,.8); }
   .streak { margin-left: 6px; font-size: 11px; color: #ffb04a; }
+  .card.bonus { border-color: #5fd6a0; box-shadow: 0 0 26px rgba(95,214,160,.5); }
+  .card.bonus .st { color: #8ff0c4; }
+  /* four cards can wrap onto a second row on small screens, so let the picker scroll */
+  #overlay { overflow-y: auto; justify-content: safe center; }
   #waiting { margin-top: 18px; font-size: 14px; letter-spacing: 2px; color: #b8a77c; min-height: 20px; }
 
   #toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: rgba(20,13,9,.92); border: 1px solid var(--gold-dim);
