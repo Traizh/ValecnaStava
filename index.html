@@ -130,6 +130,11 @@
   .card .st { margin-top: 10px; font-size: 11px; letter-spacing: 2px; color: #9c8d68; }
   .card.picked { border-color: #7fe08c; box-shadow: 0 0 34px rgba(127,224,140,.45); }
   .card.faded { opacity: .35; pointer-events: none; filter: grayscale(.7); }
+  .card.legendary { border-color: #ffcf4a; background: linear-gradient(#4a3208, #1d1204); animation: legendGlow 1.4s ease-in-out infinite alternate; }
+  .card.legendary .nm, .card.legendary .st { color: #ffe28a; }
+  @keyframes legendGlow { from { box-shadow: 0 0 14px rgba(255,190,50,.45); } to { box-shadow: 0 0 46px rgba(255,200,60,.95), inset 0 0 24px rgba(255,200,60,.25); } }
+  .upg.legend { border-color: #ffcf4a; background: rgba(255,190,50,.28); box-shadow: 0 0 8px rgba(255,200,60,.8); }
+  .streak { margin-left: 6px; font-size: 11px; color: #ffb04a; }
   #waiting { margin-top: 18px; font-size: 14px; letter-spacing: 2px; color: #b8a77c; min-height: 20px; }
 
   #toast { position: fixed; left: 50%; bottom: 80px; transform: translateX(-50%); background: rgba(20,13,9,.92); border: 1px solid var(--gold-dim);

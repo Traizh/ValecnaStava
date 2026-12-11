@@ -128,6 +128,20 @@ const Sfx = (() => {
       noise({ dur: 0.45, f0: 5200, f1: 2600, type: 'highpass', q: 0.7, vol: 0.12 });
       tone({ f0: 90 + Math.random() * 60, f1: 190, dur: 0.12, type: 'sine', vol: 0.12, delay: Math.random() * 0.2 });
     },
+    legendary() {
+      [392, 523, 659, 784, 1047, 1319].forEach((f, i) => tone({ f0: f, dur: 0.7, type: 'triangle', vol: 0.2, delay: i * 0.09 }));
+      noise({ dur: 1.4, f0: 5000, f1: 2000, type: 'bandpass', q: 3, vol: 0.1, delay: 0.3 });
+    },
+    zap() {
+      noise({ dur: 0.18, f0: 7000, f1: 900, type: 'highpass', q: 0.7, vol: 0.4 });
+      tone({ f0: 1800, f1: 90, dur: 0.22, type: 'sawtooth', vol: 0.16 });
+      noise({ dur: 0.7, f0: 400, f1: 50, type: 'lowpass', vol: 0.35, delay: 0.08 });
+    },
+    phoenix() {
+      tone({ f0: 500, f1: 1500, dur: 0.35, type: 'sawtooth', vol: 0.12 });
+      tone({ f0: 1500, f1: 800, dur: 0.5, type: 'triangle', vol: 0.12, delay: 0.3 });
+      noise({ dur: 1.1, f0: 300, f1: 2800, q: 0.6, vol: 0.45 });
+    },
     thorns() { tone({ f0: 1400, f1: 400, dur: 0.14, type: 'square', vol: 0.1 }); },
     dash() { noise({ dur: 0.26, f0: 350, f1: 1900, q: 0.6, vol: 0.3 }); },
     blink() {
@@ -1405,6 +1419,138 @@ function makeTag() {
   return { c, g: c.getContext('2d'), tex, spr };
 }
 
+/* ---- Legendary regalia (worn on the knight) ---- */
+const glowMat = (color, opacity = 0.9) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+
+/** Pulsing double ring on the ground under a legendary knight. */
+function legendAura(color, radius) {
+  const aura = new THREE.Group();
+  const a = new THREE.Mesh(new THREE.RingGeometry(radius - 0.12, radius, 40).rotateX(-Math.PI / 2), glowMat(color, 0.8));
+  const b = new THREE.Mesh(new THREE.RingGeometry(radius - 0.42, radius - 0.34, 6).rotateX(-Math.PI / 2), glowMat(color, 0.55));
+  a.position.y = 0.07; b.position.y = 0.08;
+  aura.add(a, b);
+  return { aura, tick(t, alive) { aura.visible = alive; b.rotation.y = t * 1.8; a.material.opacity = 0.55 + Math.sin(t * 4) * 0.3; } };
+}
+
+const LEGEND_BUILD = {
+  /* A huge burning blade: glowing edge, dragon horns on the guard, flames licking along it. */
+  dragonblade(k) {
+    const g = new THREE.Group(), ring = legendAura(0xff4a10, 1.15);
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.07, 1.75), glowMat(0xff5a10, 0.75));
+    edge.position.z = 1.1;
+    const core = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.1, 1.9), glowMat(0xffd24a, 0.95));
+    core.position.z = 1.15;
+    const point = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.5, 4).rotateX(Math.PI / 2), glowMat(0xff8a1a));
+    point.position.z = 2.25;
+    g.add(edge, core, point);
+    [-1, 1].forEach((sd) => {
+      const horn = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.55, 5), new THREE.MeshStandardMaterial({ color: 0x5a0d08, emissive: 0x8a1a08, roughness: 0.5 }));
+      horn.position.set(sd * 0.34, 0, 0.36); horn.rotation.set(Math.PI / 2, 0, -sd * 0.6);
+      g.add(horn);
+    });
+    const flames = [];
+    for (let i = 0; i < 6; i++) {
+      const f = new THREE.Mesh(new THREE.ConeGeometry(0.14, 0.55, 5), glowMat(i % 2 ? 0xffa020 : 0xff4a10, 0.8));
+      f.position.set(0, 0.2, 0.55 + i * 0.3);
+      g.add(f); flames.push(f);
+    }
+    const tip = new THREE.Vector3();
+    k.group.add(ring.aura);   // the ring sits on the knight, the fire on the sword (see drop)
+    return {
+      g, parent: k.sword, aura: ring.aura,
+      drop() { k.group.remove(ring.aura); ring.aura.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); }); },
+      tick(t, dt) {
+        ring.tick(t, k.alive);
+        flames.forEach((f, i) => { const s = 0.7 + Math.sin(t * 17 + i * 1.9) * 0.4; f.scale.set(1, s, 1); f.position.y = 0.1 + s * 0.2; });
+        edge.material.opacity = 0.6 + Math.sin(t * 9) * 0.2;
+        if (k.alive && Math.random() < dt * 30) {
+          tip.set(0, 0.1, rand(0.7, 2.2)); k.sword.localToWorld(tip);
+          emit(tip.x, tip.y, tip.z, rand(-0.4, 0.4), rand(0.8, 2.2), rand(-0.4, 0.4), Math.random() < 0.5 ? 0xff6a12 : 0xffd24a, 0.55, -1);
+        }
+      },
+    };
+  },
+
+  /* A golden crown floating over the helm and three crackling orbs circling the knight. */
+  stormcrown(k) {
+    const g = new THREE.Group(), ring = legendAura(0x6fb8ff, 1.35);
+    const gold = new THREE.MeshStandardMaterial({ color: 0xffcc3a, metalness: 0.85, roughness: 0.25, emissive: 0x7a5200 });
+    const crown = new THREE.Group();
+    crown.add(new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.34, 0.2, 16, 1, true), gold));
+    crown.children[0].material.side = THREE.DoubleSide;
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * TAU;
+      const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.36, 4), gold);
+      spike.position.set(Math.sin(a) * 0.38, 0.26, Math.cos(a) * 0.38);
+      const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.07, 0), glowMat(0x9fe0ff));
+      gem.position.set(Math.sin(a) * 0.38, 0.5, Math.cos(a) * 0.38);
+      crown.add(spike, gem);
+    }
+    const orbit = new THREE.Group(), orbs = [];
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * TAU;
+      const orb = new THREE.Group();
+      orb.add(new THREE.Mesh(new THREE.IcosahedronGeometry(0.15, 0), glowMat(0xffffff)), new THREE.Mesh(new THREE.IcosahedronGeometry(0.3, 1), glowMat(0x3f8cff, 0.5)));
+      orb.position.set(Math.sin(a) * 1.25, 0, Math.cos(a) * 1.25);
+      orbit.add(orb); orbs.push(orb);
+    }
+    g.add(crown, orbit, ring.aura);
+    return {
+      g, parent: k.group, aura: ring.aura,
+      tick(t, dt) {
+        ring.tick(t, k.alive);
+        crown.visible = orbit.visible = k.alive;
+        crown.position.y = 2.55 + Math.sin(t * 2.4) * 0.07; crown.rotation.y = t * 0.9;
+        orbit.position.y = 1.35; orbit.rotation.y = t * 2.6;
+        orbs.forEach((o, i) => { o.position.y = Math.sin(t * 4 + i * 2.1) * 0.35; o.rotation.set(t * 6, t * 5, 0); });
+        if (k.alive && Math.random() < dt * 14) {
+          const a = Math.random() * TAU;
+          emit(k.pos.x + Math.sin(a) * 1.2, rand(0.8, 2), k.pos.z + Math.cos(a) * 1.2, rand(-2, 2), rand(-1, 2), rand(-2, 2), 0x9fd4ff, 0.22, 0);
+        }
+      },
+    };
+  },
+
+  /* Two big wings of fire on the back; they blaze while the rebirth is ready and smoulder once spent. */
+  phoenix(k) {
+    const g = new THREE.Group(), ring = legendAura(0xffa020, 0.95);
+    const wings = [-1, 1].map((sd) => {
+      const wing = new THREE.Group();
+      wing.position.set(sd * 0.28, 1.42, -0.36);
+      for (let i = 0; i < 7; i++) {
+        const len = 1.75 - Math.abs(i - 1.5) * 0.17;
+        const geo = new THREE.ConeGeometry(0.19, len, 4).translate(0, len / 2, 0);
+        const feather = new THREE.Mesh(geo, glowMat(i < 2 ? 0xffe066 : i < 5 ? 0xff8a1a : 0xe0300c, 0.85));
+        feather.scale.z = 0.2;
+        feather.rotation.z = -sd * (0.35 + i * 0.29);     // fan out from up to down
+        feather.position.z = -i * 0.012;
+        wing.add(feather);
+      }
+      g.add(wing);
+      return { wing, sd };
+    });
+    g.add(ring.aura);
+    return {
+      g, parent: k.group, aura: ring.aura,
+      tick(t, dt) {
+        ring.tick(t, k.alive);
+        const flap = Math.sin(t * (k.air ? 14 : 3 + Math.min(k.spd, 8) * 0.7)) * (k.air ? 0.6 : 0.28);
+        const power = k.phoenixReady ? 1 : 0.35;
+        wings.forEach(({ wing, sd }) => {
+          wing.visible = k.alive;
+          wing.rotation.y = sd * (0.35 + flap);
+          wing.children.forEach((f, i) => { f.material.opacity = power * (0.75 + Math.sin(t * 8 + i) * 0.15); });
+        });
+        if (k.alive && Math.random() < dt * 22 * power) {
+          const sd = Math.random() < 0.5 ? 1 : -1, back = -0.5, out = sd * rand(0.4, 1.6);
+          emit(k.pos.x + Math.cos(k.rot) * out + Math.sin(k.rot) * back, rand(1.2, 2.6), k.pos.z - Math.sin(k.rot) * out + Math.cos(k.rot) * back,
+            rand(-0.3, 0.3), rand(-0.2, 1), rand(-0.3, 0.3), Math.random() < 0.5 ? 0xff6a12 : 0xffd24a, 0.6, 1);
+        }
+      },
+    };
+  },
+};
+
 class Knight {
   constructor(p) {
     this.id = p.id; this.slot = p.slot; this.name = p.name;
@@ -1432,12 +1578,34 @@ class Knight {
     this.ward = false; this.wardMesh = null;
     this.stanceFx = null; this.fleetFx = null;
     this.mired = false; this.tarT = 0;
+    this.legend = {}; this.phoenixReady = false;
   }
   setInfo(p) { this.name = p.name; this.dirty = true; }
   setStats(st) {
     this.maxHp = st.maxHp; this.targetSize = st.size; this.targetSword = st.swordScale; this.dirty = true;
     this.setAnchor(st.anchor || 0);
     this.setGear(st);
+    this.setLegends(st);
+  }
+  /** Build or remove the legendary regalia to match the stats. */
+  setLegends(st) {
+    let changed = false;
+    for (const id of Object.keys(LEGEND_BUILD)) {
+      const want = !!st[id], have = this.legend[id];
+      if (want && !have) {
+        const fx = LEGEND_BUILD[id](this);
+        fx.parent.add(fx.g);
+        this.legend[id] = fx;
+        changed = true;
+      } else if (!want && have) {
+        have.parent.remove(have.g);
+        if (have.drop) have.drop();
+        have.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+        delete this.legend[id];
+        changed = true;
+      }
+    }
+    if (changed) this.dirty = true;
   }
   /** Iron Stance: iron greaves. Fleet Footwork: little wings on the boots. */
   setGear(st) {
@@ -1518,6 +1686,7 @@ class Knight {
   startFall(kind) {
     if (this.fallKind) return;
     this.air = null; this.launch = null;
+    for (const id in this.legend) { const aura = this.legend[id].aura; if (aura) aura.visible = false; }
     if (this.wardMesh) this.wardMesh.visible = false;
     this.fallKind = kind; this.fallT = 0; this.fallY = 0; this.fallVy = kind === 'abyss' || kind === 'water' ? -1 : 0;
     this.splashed = false; this.mired = false;
@@ -1578,9 +1747,11 @@ class Knight {
     g.textAlign = 'center';
     g.font = '900 28px Cinzel, Georgia, serif';
     g.lineWidth = 6; g.strokeStyle = '#000';
-    g.strokeText(this.name, 128, 28);
-    g.fillStyle = '#fff';
-    g.fillText(this.name, 128, 28);
+    const legendary = Object.keys(this.legend).length > 0;
+    const label = legendary ? `★ ${this.name} ★` : this.name;
+    g.strokeText(label, 128, 28, 250);
+    g.fillStyle = legendary ? '#ffd65a' : '#fff';
+    g.fillText(label, 128, 28, 250);
     const ratio = clamp(this.hp / this.maxHp, 0, 1);
     g.fillStyle = '#000'; g.fillRect(36, 40, 184, 18);
     g.fillStyle = ratio > 0.5 ? '#43c25a' : ratio > 0.25 ? '#e0b82e' : '#d9402f';
@@ -1673,6 +1844,7 @@ class Knight {
       emit(this.pos.x + rand(-0.4, 0.4), rand(0.5, 1.8), this.pos.z + rand(-0.4, 0.4), rand(-0.4, 0.4), rand(1.5, 3), rand(-0.4, 0.4), 0xff8a2a, 0.5);
     }
 
+    for (const id in this.legend) this.legend[id].tick(performance.now() * 0.001, dt);
     this.tag.spr.visible = this.alive;
     if (this.dirty) this.drawTag();
   }
@@ -1698,9 +1870,15 @@ function ensureArcGeo() {
   arcGeo.copy(a); arcEdgeGeo.copy(b);
 }
 
-function addArc(x, z, rot, reach, slot, dur, gust = 0) {
+function addArc(x, z, rot, reach, slot, dur, gust = 0, dragon = 0) {
   const grp = new THREE.Group();
-  const col = new THREE.Color(SLOT_HEX[slot]).lerp(new THREE.Color(0xffffff), 0.55);
+  const col = dragon ? new THREE.Color(0xff6a12) : new THREE.Color(SLOT_HEX[slot]).lerp(new THREE.Color(0xffffff), 0.55);
+  if (dragon) {
+    for (let i = 0; i < 26; i++) {
+      const a = rot + rand(-C.ARC_HALF, C.ARC_HALF), rr = reach * rand(0.5, 1.05);
+      emit(x + Math.sin(a) * rr, rand(0.6, 1.3), z + Math.cos(a) * rr, Math.sin(a) * rand(0.5, 2.5), rand(1, 3.5), Math.cos(a) * rand(0.5, 2.5), i % 3 ? 0xff6a12 : 0xffd24a, rand(0.35, 0.7), -1);
+    }
+  }
   const mk = (geo, op) => new THREE.Mesh(geo, new THREE.MeshBasicMaterial({
     color: col, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
   }));
@@ -1753,8 +1931,8 @@ function addArc(x, z, rot, reach, slot, dur, gust = 0) {
 }
 
 const hornRingGeo = new THREE.RingGeometry(0.82, 1, 40).rotateX(-Math.PI / 2);
-function addShockRing(x, z, radius) {
-  const mat = new THREE.MeshBasicMaterial({ color: 0xffd27a, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+function addShockRing(x, z, radius, color = 0xffd27a) {
+  const mat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
   const ring = new THREE.Mesh(hornRingGeo, mat);
   ring.position.set(x, 0.35, z);
   ring.scale.setScalar(0.2);
@@ -1770,6 +1948,31 @@ function addShockRing(x, z, radius) {
       return this.life > 0;
     },
     dispose() { scene.remove(ring); mat.dispose(); },
+  });
+}
+
+/** Jagged lightning from the crown to the victim. */
+function addBolt(x1, z1, x2, z2) {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshBasicMaterial({ color: 0xcfe8ff, transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false });
+  const N = 7, geos = [];
+  let prev = new THREE.Vector3(x1, 2.7, z1);
+  for (let i = 1; i <= N; i++) {
+    const k = i / N, j = i === N ? 0 : 0.45;
+    const next = new THREE.Vector3(lerp(x1, x2, k) + rand(-j, j), lerp(2.7, 1.1, k) + rand(-j, j), lerp(z1, z2, k) + rand(-j, j));
+    const len = Math.hypot(next.x - prev.x, next.y - prev.y, next.z - prev.z);
+    const geo = new THREE.BoxGeometry(0.11, 0.11, len);
+    const seg = new THREE.Mesh(geo, mat);
+    seg.position.set((prev.x + next.x) / 2, (prev.y + next.y) / 2, (prev.z + next.z) / 2);
+    seg.lookAt(next.x, next.y, next.z);
+    grp.add(seg); geos.push(geo);
+    prev = next;
+  }
+  scene.add(grp);
+  fxList.push({
+    life: 0.28,
+    tick(dt) { this.life -= dt; mat.opacity = Math.max(0, this.life / 0.28) * (Math.random() < 0.3 ? 0.4 : 1); return this.life > 0; },
+    dispose() { scene.remove(grp); mat.dispose(); geos.forEach((g) => g.dispose()); },
   });
 }
 
@@ -1944,6 +2147,7 @@ socket.on('roundOver', (d) => {
   $('ovSub').textContent = iWon
     ? 'Waiting for opponents to choose upgrades...'
     : 'Choose a power-up to even the odds.';
+  if (!iWon && d.legendaryFor) $('ovSub').textContent += ' The winner is on a streak and claims a LEGENDARY.';
   $('cards').innerHTML = '';
   $('waiting').textContent = '';
   $('timerWrap').classList.remove('hidden');
@@ -1956,17 +2160,22 @@ socket.on('offers', (d) => {
   const wrap = $('cards');
   wrap.innerHTML = '';
   S.picked = false;
+  if (d.legendary) {
+    $('ovTitle').textContent = '★ LEGENDARY ★';
+    $('ovSub').textContent = '3 wins in a row! Claim your relic.';
+    Sfx.legendary();
+  }
   d.offers.forEach((id) => {
     const u = UPG_BY[id];
     if (!u) return;
     const owned = (S.room && S.room.players.find((p) => p.id === S.me)?.up[id]) || 0;
     const el = document.createElement('div');
-    el.className = 'card';
+    el.className = d.legendary ? 'card legendary' : 'card';
     el.innerHTML = '<div class="ic"></div><div class="nm"></div><div class="ds"></div><div class="st"></div>';
     el.querySelector('.ic').textContent = u.icon;
     el.querySelector('.nm').textContent = u.name;
     el.querySelector('.ds').textContent = u.desc;
-    el.querySelector('.st').textContent = owned ? `OWNED ×${owned} → ×${owned + 1}` : 'NEW';
+    el.querySelector('.st').textContent = u.legendary ? 'LEGENDARY' : owned ? `OWNED ×${owned} → ×${owned + 1}` : 'NEW';
     el.addEventListener('click', () => {
       if (S.picked) return;
       S.picked = true;
@@ -2000,6 +2209,7 @@ socket.on('state', (m) => {
     k.alive = !!s.a;
     k.burning = !!s.b;
     k.setWard(!!s.w);
+    k.phoenixReady = !!s.f;
     if (s.i !== S.me) k.mired = !!s.m;
     if (s.i === S.me) L.javIn = s.j || 0;
     if (s.i !== S.me) { k.target.set(s.x, 0, s.z); k.targetRot = s.r; }
@@ -2046,7 +2256,8 @@ socket.on('slashFx', (d) => {
   if (d.id === S.me) return; // already played locally (prediction)
   k.targetRot = d.rot;
   k.startSlash(d.cd);
-  addArc(k.pos.x, k.pos.z, d.rot, d.reach, k.slot, clamp(d.cd * 0.7, 0.12, 0.26) + 0.05, d.gust || 0);
+  addArc(k.pos.x, k.pos.z, d.rot, d.reach, k.slot, clamp(d.cd * 0.7, 0.12, 0.26) + 0.05, d.gust || 0,
+    S.room && S.room.players.find((q) => q.id === d.id)?.stats.dragonblade);
   Sfx.slash();
   const sp = S.room && S.room.players.find((q) => q.id === d.id);
   if (sp && sp.stats.shock > 0) Sfx.shock();
@@ -2184,6 +2395,28 @@ socket.on('ward', (d) => {
 socket.on('horn', (d) => {
   addShockRing(d.x, d.z, d.r);
   Sfx.horn();
+});
+
+// Legendary upgrades.
+socket.on('legendary', (d) => {
+  const p = S.room && S.room.players.find((q) => q.id === d.t);
+  const u = UPG_BY[d.id];
+  if (p && u) toast(`${u.icon} ${p.name} claimed a LEGENDARY: ${u.name}!`);
+});
+socket.on('bolt', (d) => {
+  addBolt(d.x1, d.z1, d.x2, d.z2);
+  burst(d.x2, 1.2, d.z2, 0x9fd4ff, 22, 6, 5, 0.45);
+  Sfx.zap();
+  S.shake = Math.max(S.shake, d.t === S.me ? 0.7 : 0.25);
+});
+socket.on('phoenix', (d) => {
+  addShockRing(d.x, d.z, d.r, 0xff7a1a);
+  addShockRing(d.x, d.z, d.r * 0.65, 0xffd24a);
+  burst(d.x, 1.2, d.z, 0xff6a12, 60, 8, 8, 1.1);
+  burst(d.x, 1.2, d.z, 0xffd24a, 30, 5, 10, 0.9);
+  floatText(d.x, 3, d.z, 'REBORN!', 'hit');
+  Sfx.phoenix();
+  S.shake = Math.max(S.shake, 1.0);
 });
 
 // Sunken Ruins: warning, then the quadrant goes under.
@@ -2399,6 +2632,7 @@ function renderHud() {
     const pips = document.createElement('span'); pips.className = 'pips';
     let s = ''; for (let i = 0; i < C.WIN_SCORE; i++) s += i < p.score ? '★' : '☆';
     pips.textContent = s;
+    if (p.streak > 0) { const f = document.createElement('span'); f.className = 'streak'; f.textContent = `🔥${p.streak}/3`; f.title = 'Win 3 rounds in a row to claim a legendary'; nm.appendChild(f); }
     top.append(nm, pips);
     const bar = document.createElement('div'); bar.className = 'hpbar';
     const fill = document.createElement('i'); const txt = document.createElement('span');
@@ -2406,7 +2640,7 @@ function renderHud() {
     const ug = document.createElement('div'); ug.className = 'upgs';
     Object.keys(p.up).forEach((id) => {
       const u = UPG_BY[id]; if (!u || !p.up[id]) return;
-      const b = document.createElement('span'); b.className = 'upg'; b.title = `${u.name} — ${u.desc}`;
+      const b = document.createElement('span'); b.className = u.legendary ? 'upg legend' : 'upg'; b.title = `${u.name} — ${u.desc}`;
       b.textContent = u.icon;
       if (p.up[id] > 1) { const c = document.createElement('b'); c.textContent = `×${p.up[id]}`; b.appendChild(c); }
       ug.appendChild(b);
@@ -2647,7 +2881,7 @@ function trySlash(fromMouse) {
   if (fromMouse && S.mouseWorld) L.rot = mouseAngle();
   k.rot = L.rot;
   k.startSlash(st.attackCd);
-  addArc(L.x, L.z, L.rot, st.reach, k.slot, clamp(st.attackCd * 0.7, 0.12, 0.26) + 0.05, st.gust || 0);
+  addArc(L.x, L.z, L.rot, st.reach, k.slot, clamp(st.attackCd * 0.7, 0.12, 0.26) + 0.05, st.gust || 0, st.dragonblade);
   Sfx.slash();
   if (st.shock > 0) Sfx.shock();
   socket.emit('slash', { r: L.rot });

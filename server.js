@@ -86,8 +86,14 @@ const UPGRADES = [
   { id: 'twinstride', name: 'Twin Stride',       icon: '🌀', desc: '+1 stored dash charge. Works with Blink Step and Heroic Leap.' },
   { id: 'aegis',      name: "Guardian's Aegis",  icon: '💠', desc: 'A ward blocks one sword or projectile hit, then recharges in 7s.' },
   { id: 'warhorn',    name: 'War Horn',          icon: '📯', desc: 'Every dash, blink or leap blasts nearby foes away for light damage.' },
+  // --- legendaries: never drafted by losers; the reward for winning several rounds in a row ---
+  { id: 'dragonblade', legendary: true, name: 'Dragonfire Blade', icon: '🐉', desc: 'Sword hits set foes ablaze: 12 extra damage over 3s.' },
+  { id: 'stormcrown',  legendary: true, name: 'Storm Crown',      icon: '👑', desc: 'Every 4s lightning strikes the nearest foe in range for 7 damage.' },
+  { id: 'phoenix',     legendary: true, name: 'Phoenix Wings',    icon: '🪽', desc: 'Once per round below 30% health: a fire burst throws foes back and heals you 15%.' },
 ];
-const UPGRADE_IDS = UPGRADES.map((u) => u.id);
+const UPGRADE_IDS = UPGRADES.filter((u) => !u.legendary).map((u) => u.id);
+const LEGENDARY_IDS = UPGRADES.filter((u) => u.legendary).map((u) => u.id);
+const STREAK_FOR_LEGENDARY = 3;
 
 /** Derive every gameplay number from the stack counts of a player's upgrades. */
 function computeStats(up) {
@@ -139,6 +145,10 @@ function computeStats(up) {
     hornR: horn ? 3.6 * (1 + 0.25 * (horn - 1)) : 0,
     hornKb: horn ? 13 * (1 + 0.25 * (horn - 1)) : 0,
     hornDmg: horn ? 6 : 0,
+    // --- legendaries (never stack) ---
+    dragonblade: n('dragonblade') ? 1 : 0,
+    stormcrown: n('stormcrown') ? 1 : 0,
+    phoenix: n('phoenix') ? 1 : 0,
     // --- utility upgrades ---
     frost: n('frostbite'),
     frostSlow: n('frostbite') ? Math.min(0.6, 0.3 + 0.1 * (n('frostbite') - 1)) : 0,
@@ -613,6 +623,10 @@ function makePlayer(id, name, slot) {
     padAt: 0,                         // last catapult launch
     inputAt: 0,
     hitAt: 0,
+    streak: 0,                        // consecutive round wins
+    burnUntil: 0, burnBy: null,       // Dragonfire
+    boltAt: 0,                        // Storm Crown
+    phoenixUsed: false,
   };
 }
 
@@ -621,7 +635,7 @@ function publicRoom(room) {
     .sort((a, b) => a.slot - b.slot)
     .map((p) => ({
       id: p.id, name: p.name, slot: p.slot, score: p.score,
-      up: p.up, stats: p.stats, spawn: p.spawn,
+      up: p.up, stats: p.stats, spawn: p.spawn, streak: p.streak,
     }));
   return {
     code: room.code,
@@ -714,6 +728,7 @@ function startMatch(room) {
   room.map = null;
   for (const p of room.players.values()) {
     p.score = 0;
+    p.streak = 0;
     p.up = {};
     p.stats = computeStats(p.up);
     p.mstats = newMatchStats();
@@ -763,6 +778,10 @@ function startRound(room) {
     p.padAt = 0;
     p.inputAt = 0;
     p.hitAt = 0;
+    p.burnUntil = 0;
+    p.burnBy = null;
+    p.boltAt = 0;
+    p.phoenixUsed = false;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
@@ -795,6 +814,7 @@ function endRound(room, winner) {
   room.fires = [];
   for (const p of room.players.values()) p.burning = false;
   if (winner) winner.score++;
+  for (const p of room.players.values()) p.streak = p === winner ? p.streak + 1 : 0;   // a draw breaks every streak
 
   const scores = {};
   for (const p of room.players.values()) scores[p.id] = p.score;
@@ -835,10 +855,21 @@ function concludeRound(room, winnerId, scores) {
     return;
   }
 
-  // Self-balancing: only the LOSERS get to choose an upgrade. The winner gets nothing.
+  // Self-balancing: the LOSERS choose an upgrade. The winner gets nothing, unless this completes a winning streak.
   const losers = [...room.players.values()].filter((p) => p !== winner);
   room.pending = new Set(losers.map((p) => p.id));
   for (const l of losers) l.offers = pickOffers();
+
+  let legend = null;
+  if (winner && winner.streak >= STREAK_FOR_LEGENDARY) {
+    const open = LEGENDARY_IDS.filter((id) => !winner.up[id]);
+    if (open.length) {
+      legend = winner;
+      winner.offers = open;
+      winner.streak = 0;              // the next legendary needs a fresh streak
+      room.pending.add(winner.id);
+    }
+  }
 
   io.to(room.code).emit('roundOver', {
     round: room.round,
@@ -846,9 +877,11 @@ function concludeRound(room, winnerId, scores) {
     winnerName: winner ? winner.name : null,
     scores,
     losers: losers.map((l) => l.id),
+    legendaryFor: legend ? legend.id : null,
     timeout: UPGRADE_MS / 1000,
   });
   for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, timeout: UPGRADE_MS / 1000 });
+  if (legend) io.to(legend.id).emit('offers', { offers: legend.offers, legendary: true, timeout: UPGRADE_MS / 1000 });
   emitRoom(room);
 
   schedule(room, UPGRADE_MS + 250, () => {
@@ -868,6 +901,7 @@ function applyPick(room, p, upgradeId) {
   p.offers = null;
   room.pending.delete(p.id);
   io.to(p.id).emit('picked', { id: upgradeId });
+  if (LEGENDARY_IDS.includes(upgradeId)) io.to(room.code).emit('legendary', { t: p.id, id: upgradeId });
   emitRoom(room);
 }
 
@@ -977,6 +1011,7 @@ function backToLobby(room, message) {
   room.lastDeath = null;
   for (const p of room.players.values()) {
     p.score = 0;
+    p.streak = 0;
     p.up = {};
     p.stats = computeStats(p.up);
     p.mstats = newMatchStats();
@@ -1047,7 +1082,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
 
   // Knockback: big knights resist it, Heavy Anchor cuts it (x0.4 per stack), Gust Slash multiplies it (+100% per stack).
-  let kb = (kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : BASE.knock) / tgt.stats.size;
+  let kb = (kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : kind === 'bolt' ? 4 : kind === 'nova' ? 14 : BASE.knock) / tgt.stats.size;
   kb *= tgt.stats.kbIn;
   if (atk) kb *= atk.stats.kbOut;
   const frosty = !!(atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.frost > 0);
@@ -1060,6 +1095,11 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     // Frostbite Edge: the victim's client slows itself (sp = slow fraction, sd = seconds)
     sp: frosty ? r2(atk.stats.frostSlow) : 0, sd: frosty ? r2(atk.stats.frostDur) : 0,
   });
+
+  if (kind === 'melee' && atk && atk.id !== tgt.id && atk.stats.dragonblade) {
+    tgt.burnUntil = now + 3000;
+    tgt.burnBy = atk.id;
+  }
 
   if (tgt.hp <= 0 && !deathSave(room, tgt)) {
     tgt.alive = false;
@@ -1279,6 +1319,53 @@ function stepFires(room, now, dt) {
   }
 }
 
+/** Legendary effects that run over time: Dragonfire burn, Storm Crown lightning, Phoenix rebirth. */
+function stepLegends(room, now, dt) {
+  for (const p of room.players.values()) {
+    if (!p.alive) continue;
+
+    if (now < p.burnUntil) {
+      p.burning = true;
+      const dmg = 4 * dt * p.stats.dmgTaken;
+      const dealt = Math.min(dmg, p.hp);
+      p.hp = Math.max(0, p.hp - dmg);
+      p.mstats.damageTaken += dealt;
+      const src = room.players.get(p.burnBy);
+      if (src) src.mstats.totalDamageDealt += dealt;
+      if (p.hp <= 0 && !deathSave(room, p)) {
+        p.alive = false;
+        io.to(room.code).emit('kill', { t: p.id, a: p.burnBy, x: r2(p.x), z: r2(p.z) });
+        recordDeath(room, p, p.burnBy, 'fire', p.x, p.z);
+        continue;
+      }
+    }
+
+    if (p.stats.stormcrown && now - room.fightAt >= 3000 && now >= p.boltAt) {
+      let best = null, bd = 5.5;
+      for (const t of room.players.values()) {
+        const d = Math.hypot(t.x - p.x, t.z - p.z);
+        if (t !== p && t.alive && d < bd) { best = t; bd = d; }
+      }
+      if (best) {                       // otherwise the charge stays ready until someone steps in range
+        p.boltAt = now + 4000;
+        io.to(room.code).emit('bolt', { a: p.id, t: best.id, x1: r2(p.x), z1: r2(p.z), x2: r2(best.x), z2: r2(best.z) });
+        applyDamage(room, p, best, 7, (best.x - p.x) / (bd || 1), (best.z - p.z) / (bd || 1), 'bolt');
+      }
+    }
+
+    if (p.alive && p.stats.phoenix && !p.phoenixUsed && p.hp < p.stats.maxHp * 0.3) {
+      p.phoenixUsed = true;
+      p.burnUntil = 0;
+      p.hp = Math.min(p.stats.maxHp, p.hp + p.stats.maxHp * 0.15);
+      io.to(room.code).emit('phoenix', { t: p.id, x: r2(p.x), z: r2(p.z), r: 4 });
+      for (const t of room.players.values()) {
+        const dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz);
+        if (t !== p && t.alive && d < 4 + 0.55 * t.stats.size) applyDamage(room, p, t, 8, d ? dx / d : 1, d ? dz / d : 0, 'nova');
+      }
+    }
+  }
+}
+
 /* ------------------------------------------------------------------ */
 /* Game loop                                                          */
 /* ------------------------------------------------------------------ */
@@ -1294,12 +1381,14 @@ setInterval(() => {
       stepArena(room, now);
       stepHazards(room);
       stepFires(room, now, dt);
+      stepLegends(room, now, dt);
       checkRoundEnd(room);
     }
 
     io.to(room.code).emit('state', {
       ps: [...room.players.values()].map((p) => ({
         i: p.id, x: r2(p.x), z: r2(p.z), r: r2(p.rot),
+        f: p.stats.phoenix && !p.phoenixUsed ? 1 : 0,
         h: Math.ceil(p.hp), m: p.mired && p.alive ? 1 : 0, a: p.alive ? 1 : 0, b: p.burning ? 1 : 0,
         w: p.alive && p.stats.aegis > 0 && now >= p.wardReadyAt ? 1 : 0,
         j: p.stats.javelin > 0 ? JAVELIN_EVERY - p.swings : 0,   // swings left until the next javelin
