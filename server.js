@@ -635,6 +635,7 @@ function makePlayer(id, name, slot) {
     lastSnap: 0,
     rejects: 0,
     offers: null,
+    rerolled: false,                  // the free reroll of the current upgrade pick
     mstats: newMatchStats(),
     airUntil: 0,
     lastAttacker: null,
@@ -827,8 +828,9 @@ function checkRoundEnd(room) {
   endRound(room, alive[0] || null);
 }
 
-function pickOffers(count) {
-  const pool = UPGRADE_IDS.slice();
+function pickOffers(count, avoid = []) {
+  let pool = UPGRADE_IDS.filter((id) => !avoid.includes(id));
+  if (pool.length < count) pool = UPGRADE_IDS.slice();
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -885,7 +887,7 @@ function concludeRound(room, winnerId, scores) {
   // Self-balancing: the LOSERS choose an upgrade. The winner gets nothing, unless this completes a winning streak.
   const losers = [...room.players.values()].filter((p) => p !== winner);
   room.pending = new Set(losers.map((p) => p.id));
-  for (const l of losers) l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3);   // rolled per player
+  for (const l of losers) { l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3); l.rerolled = false; }   // rolled per player
 
   let legend = null;
   if (winner && winner.streak >= STREAK_FOR_LEGENDARY) {
@@ -893,6 +895,7 @@ function concludeRound(room, winnerId, scores) {
     if (open.length) {
       legend = winner;
       winner.offers = open;
+      winner.rerolled = true;         // legendary relics cannot be rerolled
       winner.streak = 0;              // the next legendary needs a fresh streak
       room.pending.add(winner.id);
     }
@@ -907,7 +910,7 @@ function concludeRound(room, winnerId, scores) {
     legendaryFor: legend ? legend.id : null,
     timeout: UPGRADE_MS / 1000,
   });
-  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, timeout: UPGRADE_MS / 1000 });
+  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, canReroll: true, timeout: UPGRADE_MS / 1000 });
   if (legend) io.to(legend.id).emit('offers', { offers: legend.offers, legendary: true, timeout: UPGRADE_MS / 1000 });
   emitRoom(room);
 
@@ -1556,6 +1559,19 @@ io.on('connection', (socket) => {
     applyPick(room, p, id);
     reply({ ok: true });
     onPicked(room);
+  });
+
+  // Free reroll: once per upgrade pick, replaces ALL offered cards with a fresh set (avoiding the old ones where possible).
+  socket.on('reroll', (cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = roomOf(socket);
+    if (!room || room.phase !== 'upgrade') return reply({ ok: false });
+    const p = room.players.get(socket.id);
+    if (!p || !room.pending.has(p.id) || !p.offers || p.rerolled) return reply({ ok: false });
+    p.rerolled = true;
+    p.offers = pickOffers(p.offers.length, p.offers);
+    socket.emit('offers', { offers: p.offers, bonus: p.offers.length > 3, rerolled: true, canReroll: false, timeout: UPGRADE_MS / 1000 });
+    reply({ ok: true });
   });
 
   socket.on('disconnect', () => removePlayer(socket));

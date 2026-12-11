@@ -2293,6 +2293,17 @@ socket.on('offers', (d) => {
   const wrap = $('cards');
   wrap.innerHTML = '';
   S.picked = false;
+  if (d.rerolled) $('ovSub').textContent = S.ovBase || '';
+  else S.ovBase = $('ovSub').textContent;
+  const rr = $('btnReroll');
+  rr.classList.toggle('hidden', !d.canReroll);
+  rr.disabled = false;
+  rr.onclick = () => {
+    if (S.picked) return;
+    rr.disabled = true;
+    Sfx.click();
+    socket.emit('reroll', (res) => { if (!res || !res.ok) rr.classList.add('hidden'); });
+  };
   if (d.legendary) {
     $('ovTitle').textContent = '★ LEGENDARY ★';
     $('ovSub').textContent = '3 wins in a row! Claim your relic.';
@@ -2315,6 +2326,7 @@ socket.on('offers', (d) => {
     el.addEventListener('click', () => {
       if (S.picked) return;
       S.picked = true;
+      $('btnReroll').classList.add('hidden');
       Sfx.pick();
       el.classList.add('picked');
       [...wrap.children].forEach((c) => { if (c !== el) c.classList.add('faded'); });
