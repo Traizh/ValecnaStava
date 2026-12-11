@@ -1222,7 +1222,7 @@ function buildArena(map, spawnPts) {
   scene.add(arenaGroup);
   arena.type = map.type;
 
-  const env = ENV[map.type] || ENV.lobby;
+  const env = ENV[map.type] || ENV.lobby;   // 'classic' shares the lobby's look
   scene.background.setHex(env.bg);
   scene.fog.color.setHex(env.bg);
   scene.fog.near = env.fog[0]; scene.fog.far = env.fog[1];
@@ -1261,7 +1261,7 @@ function constrainPos(map, x, z, r, air) {
     return { x, z };
   }
   if (map.type === 'bridge') return { x: clamp(x, -map.bound.hx, map.bound.hx), z: clamp(z, -map.bound.hz, map.bound.hz) };
-  if (map.type === 'lava_pit') {
+  if (map.type === 'lava_pit' || map.type === 'classic') {
     const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
@@ -2551,6 +2551,7 @@ const MAP_HINTS = {
   bridge: 'Knock your foes off the edge — a fall is fatal',
   sunken_ruins: 'Leaving stone is fatal · outer platforms start sinking after 15s',
   battlements: 'Open flanks are deadly · tar slows you · pads launch you',
+  classic: 'No traps, no cover — just steel',
   lava_pit: 'The lava burns instantly — keep your footing',
   pillar_maze: 'Pillars stop slashes and javelins · Blink passes through',
   winter_wasteland: 'Ice patches make you slide · rocks and trees block slashes and javelins',

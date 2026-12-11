@@ -198,7 +198,7 @@ function spawnFor(slot) {
 /* Arena layouts (map variants)                                       */
 /* ------------------------------------------------------------------ */
 const TAU = Math.PI * 2;
-const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze', 'winter_wasteland', 'abandoned_factory', 'sunken_ruins', 'battlements'];
+const MAP_TYPES = ['bridge', 'lava_pit', 'pillar_maze', 'winter_wasteland', 'abandoned_factory', 'sunken_ruins', 'battlements', 'classic'];
 const EDGE_TOL = 0.1; // how far a knight's centre may overhang an edge before falling
 
 // Pillar Maze: staggered grid of stone pillars (centre left open for the brawl).
@@ -430,6 +430,13 @@ function buildMap(type) {
   if (type === 'abandoned_factory') return buildFactory();
   if (type === 'sunken_ruins') return buildRuins();
   if (type === 'battlements') return buildBattlements();
+  if (type === 'classic') {   // the plain round arena from the lobby: no hazards, no obstacles
+    const phase = Math.random() * TAU, R = BASE.spawnR;
+    return {
+      type, name: 'Iron Crown Arena', outerR: ARENA_R,
+      spawns: [0, 1, 2].map((i) => ({ x: r2(Math.sin(phase + i * TAU / 3) * R), z: r2(Math.cos(phase + i * TAU / 3) * R) })),
+    };
+  }
   const f = Math.random() < 0.5 ? 1 : -1;
   return {
     type: 'pillar_maze', name: 'The Pillar Maze',
@@ -468,7 +475,7 @@ function constrain(map, x, z, r, air) {
   if (map.type === 'bridge') {
     return { x: clamp(x, -map.bound.hx, map.bound.hx), z: clamp(z, -map.bound.hz, map.bound.hz) };
   }
-  if (map.type === 'lava_pit') {
+  if (map.type === 'lava_pit' || map.type === 'classic') {
     const m = Math.hypot(x, z), maxR = map.outerR - 0.5;
     if (m > maxR) { x *= maxR / m; z *= maxR / m; }
     return { x, z };
