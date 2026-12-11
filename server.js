@@ -86,6 +86,9 @@ const UPGRADES = [
   { id: 'twinstride', name: 'Twin Stride',       icon: '🌀', desc: '+1 stored dash charge. Works with Blink Step and Heroic Leap.' },
   { id: 'aegis',      name: "Guardian's Aegis",  icon: '💠', desc: 'A ward blocks one sword or projectile hit, then recharges in 7s.' },
   { id: 'warhorn',    name: 'War Horn',          icon: '📯', desc: 'Every dash, blink or leap blasts nearby foes away for light damage.' },
+  { id: 'keenedge',   name: 'Keen Edge',         icon: '🎯', desc: '25% chance for a critical hit that deals double damage (+15% chance per stack). The blade glints gold.' },
+  { id: 'frenzy',     name: 'Blood Frenzy',      icon: '😤', desc: 'Every hit you land stacks +8% damage (up to 5 stacks, lasts 4s). A red aura grows with your rage.' },
+  { id: 'trollblood', name: 'Troll Blood',       icon: '🌿', desc: 'After 2.5s without being hit you regenerate 6 health per second. Wreathed in green.' },
   // --- legendaries: never drafted by losers; the reward for winning several rounds in a row ---
   { id: 'dragonblade', legendary: true, name: 'Dragonfire Blade', icon: '🐉', desc: 'Sword hits set foes ablaze: 12 extra damage over 3s.' },
   { id: 'stormcrown',  legendary: true, name: 'Storm Crown',      icon: '👑', desc: 'Every 4s lightning strikes the nearest foe in range for 7 damage.' },
@@ -107,6 +110,9 @@ function computeStats(up) {
   const javelin = n('javelin');
   const aegis = n('aegis');
   const horn = n('warhorn');
+  const keen = n('keenedge');
+  const frenzy = n('frenzy');
+  const troll = n('trollblood');
   return {
     swordScale: 1 + 0.5 * n('goliath'),
     reach: BASE.reach * (1 + 0.5 * n('goliath')),
@@ -146,6 +152,16 @@ function computeStats(up) {
     hornR: horn ? 3.6 * (1 + 0.25 * (horn - 1)) : 0,
     hornKb: horn ? 13 * (1 + 0.25 * (horn - 1)) : 0,
     hornDmg: horn ? 6 : 0,
+    // --- battle perks: strong in any arena ---
+    keen,
+    critChance: keen ? Math.min(0.75, 0.25 + 0.15 * (keen - 1)) : 0,
+    critMul: 2,
+    frenzy,
+    frenzyPer: frenzy ? 0.08 * (1 + 0.5 * (frenzy - 1)) : 0,   // damage bonus per rage stack
+    frenzyMax: frenzy ? 5 : 0,
+    troll,
+    trollHps: 6 * troll,                                       // regeneration per second
+    trollDelay: Math.max(1200, 2500 - 300 * (troll - 1)),      // ms without being hit before it kicks in
     // --- legendaries (never stack) ---
     dragonblade: n('dragonblade') ? 1 : 0,
     stormcrown: n('stormcrown') ? 1 : 0,
@@ -635,6 +651,8 @@ function makePlayer(id, name, slot) {
     burnUntil: 0, burnBy: null,       // Dragonfire
     boltAt: 0,                        // Storm Crown
     phoenixUsed: false,
+    rage: 0, rageUntil: 0,            // Blood Frenzy
+    regen: false,                     // Troll Blood active
   };
 }
 
@@ -790,6 +808,7 @@ function startRound(room) {
     p.burnBy = null;
     p.boltAt = 0;
     p.phoenixUsed = false;
+    p.rage = 0; p.rageUntil = 0; p.regen = false;
   }
   emitRoom(room);
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
@@ -1064,6 +1083,13 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.exec > 0 && tgt.hp / tgt.stats.maxHp < 0.4) dmg *= atk.stats.execMul;
   // Guardian's Aegis: swallow one direct hit completely (no damage, knockback or chill).
   const now = Date.now();
+  const direct = !!(atk && atk.id !== tgt.id && (kind === 'melee' || kind === 'proj'));
+  let crit = false;
+  if (direct && atk.stats.frenzy > 0) {
+    if (now > atk.rageUntil) atk.rage = 0;
+    dmg *= 1 + atk.stats.frenzyPer * atk.rage;                  // Blood Frenzy: rage built by earlier hits
+  }
+  if (direct && atk.stats.keen > 0 && Math.random() < atk.stats.critChance) { crit = true; dmg *= atk.stats.critMul; }   // Keen Edge
   if (tgt.stats.aegis > 0 && kind !== 'thorns' && now >= tgt.wardReadyAt) {
     tgt.wardReadyAt = now + tgt.stats.aegisCd * 1000;
     io.to(room.code).emit('ward', { t: tgt.id, x: r2(tgt.x), z: r2(tgt.z) });
@@ -1071,6 +1097,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
   dmg *= tgt.stats.dmgTaken;   // Iron Stance
   tgt.hitAt = now;
+  if (direct && atk.stats.frenzy > 0) { atk.rage = Math.min(atk.stats.frenzyMax, atk.rage + 1); atk.rageUntil = now + 4000; }
   const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
 
@@ -1099,7 +1126,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     d: Math.round(dmg), heal: Math.round(heal),
     x: r2(tgt.x), z: r2(tgt.z),
     kx: r2(dx * kb), kz: r2(dz * kb),
-    k: kind,
+    k: kind, c: crit ? 1 : 0,
     // Frostbite Edge: the victim's client slows itself (sp = slow fraction, sd = seconds)
     sp: frosty ? r2(atk.stats.frostSlow) : 0, sd: frosty ? r2(atk.stats.frostDur) : 0,
   });
@@ -1330,7 +1357,16 @@ function stepFires(room, now, dt) {
 /** Legendary effects that run over time: Dragonfire burn, Storm Crown lightning, Phoenix rebirth. */
 function stepLegends(room, now, dt) {
   for (const p of room.players.values()) {
+    p.regen = false;
     if (!p.alive) continue;
+
+    // Blood Frenzy: the rage fades if you stop landing hits.
+    if (p.rage > 0 && now > p.rageUntil) p.rage = 0;
+    // Troll Blood: regenerate while nobody is hitting you.
+    if (p.stats.troll > 0 && p.hp < p.stats.maxHp && now - p.hitAt >= p.stats.trollDelay && now >= p.burnUntil) {
+      p.regen = true;
+      p.hp = Math.min(p.stats.maxHp, p.hp + p.stats.trollHps * dt);
+    }
 
     if (now < p.burnUntil) {
       p.burning = true;
@@ -1400,6 +1436,8 @@ setInterval(() => {
         h: Math.ceil(p.hp), m: p.mired && p.alive ? 1 : 0, a: p.alive ? 1 : 0, b: p.burning ? 1 : 0,
         w: p.alive && p.stats.aegis > 0 && now >= p.wardReadyAt ? 1 : 0,
         j: p.stats.javelin > 0 ? JAVELIN_EVERY - p.swings : 0,   // swings left until the next javelin
+        fz: p.alive && p.stats.frenzy > 0 && now <= p.rageUntil ? p.rage : 0,   // Blood Frenzy stacks
+        rg: p.regen ? 1 : 0,                                                    // Troll Blood regenerating
       })),
       pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)), t: p.javelin ? 1 : 0 })),
       fr: room.fires.map((f) => ({ i: f.id, x: r2(f.x), z: r2(f.z), l: r2((f.expire - now) / 1000) })),

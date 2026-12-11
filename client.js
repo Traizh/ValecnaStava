@@ -143,6 +143,19 @@ const Sfx = (() => {
       noise({ dur: 1.1, f0: 300, f1: 2800, q: 0.6, vol: 0.45 });
     },
     thorns() { tone({ f0: 1400, f1: 400, dur: 0.14, type: 'square', vol: 0.1 }); },
+    // Keen Edge critical hit: bright blade ring + crunchy impact.
+    crit() {
+      tone({ f0: 1760, f1: 2640, dur: 0.22, type: 'triangle', vol: 0.18 });
+      tone({ f0: 2349, dur: 0.4, type: 'sine', vol: 0.1, delay: 0.03 });
+      noise({ dur: 0.12, f0: 5200, f1: 1800, type: 'bandpass', q: 2, vol: 0.25 });
+      tone({ f0: 160, f1: 60, dur: 0.18, type: 'sawtooth', vol: 0.18 });
+    },
+    // Blood Frenzy: a growl that rises with every stack.
+    rage(n) {
+      const b = 90 + n * 18;
+      tone({ f0: b, f1: b * 1.6, dur: 0.26, type: 'sawtooth', vol: 0.12 });
+      tone({ f0: b * 2, f1: b * 3, dur: 0.2, type: 'square', vol: 0.05, delay: 0.04 });
+    },
     dash() { noise({ dur: 0.26, f0: 350, f1: 1900, q: 0.6, vol: 0.3 }); },
     blink() {
       tone({ f0: 1100, f1: 160, dur: 0.32, type: 'sawtooth', vol: 0.12 });
@@ -1432,6 +1445,105 @@ function legendAura(color, radius) {
   return { aura, tick(t, alive) { aura.visible = alive; b.rotation.y = t * 1.8; a.material.opacity = 0.55 + Math.sin(t * 4) * 0.3; } };
 }
 
+
+/* ---- Battle perks (Keen Edge / Blood Frenzy / Troll Blood): visible gear + effects, not counted as legendary ---- */
+const PERK_STAT = { keen: 'keen', frenzy: 'frenzy', trollblood: 'troll' };
+const PERK_BUILD = {
+  /* Keen Edge: the blade burns with a golden edge and throws glints; flares white on a critical hit. */
+  keen(k) {
+    const g = new THREE.Group();
+    const edge = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.06, 1.62), glowMat(0xffd24a, 0.4));
+    edge.position.z = 1.0;
+    const tipGlow = new THREE.Mesh(new THREE.OctahedronGeometry(0.16), glowMat(0xfff3b8, 0.8));
+    tipGlow.position.z = 1.9;
+    g.add(edge, tipGlow);
+    const p = new THREE.Vector3();
+    return {
+      g, parent: k.sword,
+      tick(t, dt) {
+        k.critFlash = Math.max(0, k.critFlash - dt);
+        edge.material.opacity = 0.32 + Math.sin(t * 5) * 0.1 + k.critFlash * 1.4;
+        tipGlow.scale.setScalar(0.7 + Math.sin(t * 7) * 0.2 + k.critFlash * 5);
+        tipGlow.rotation.y = t * 3;
+        if (k.alive && Math.random() < dt * (3 + k.critFlash * 60)) {
+          p.set(0, 0.08, rand(0.4, 1.95)); k.sword.localToWorld(p);
+          emit(p.x, p.y, p.z, rand(-0.4, 0.4), rand(0.3, 1.1), rand(-0.4, 0.4), Math.random() < 0.5 ? 0xfff2b0 : 0xffc43a, 0.4, 0);
+        }
+      },
+    };
+  },
+  /* Blood Frenzy: a red aura and ground ring that swell with every stack; embers pour off at high rage. */
+  frenzy(k) {
+    const g = new THREE.Group();
+    const auraMat = glowMat(0xff2a18, 0);
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.1, 16, 12), auraMat);
+    aura.position.y = 1.1; aura.scale.set(1, 1.35, 1);
+    const ringMat = glowMat(0xff3a1a, 0);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1.0, 32).rotateX(-Math.PI / 2), ringMat);
+    ring.position.y = 0.08;
+    const spikes = new THREE.Group();
+    for (let i = 0; i < 6; i++) {
+      const s = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.4, 4), glowMat(0xff5a2a, 0.0));
+      const a = (i / 6) * TAU; s.position.set(Math.cos(a) * 0.9, 0.3, Math.sin(a) * 0.9); s.rotation.set(0, 0, 0);
+      spikes.add(s);
+    }
+    g.add(aura, ring, spikes);
+    let shown = 0;
+    return {
+      g, parent: k.group,
+      tick(t, dt) {
+        const n = k.rage || 0;
+        shown = lerp(shown, n, 1 - Math.exp(-dt * 8));
+        const pulse = 0.8 + Math.sin(t * (6 + n * 2.2)) * 0.2;
+        auraMat.opacity = shown * 0.055 * pulse * (k.alive ? 1 : 0);
+        aura.scale.set(1 + shown * 0.05, 1.35 + shown * 0.07, 1 + shown * 0.05);
+        ringMat.opacity = (shown > 0.05 ? 0.25 + shown * 0.1 : 0) * pulse;
+        ring.scale.setScalar(1 + shown * 0.07); ring.rotation.y = t * 2;
+        spikes.rotation.y = -t * (1 + shown * 0.5);
+        spikes.children.forEach((s) => { s.material.opacity = Math.min(0.9, shown * 0.2); s.scale.y = 0.6 + shown * 0.35 + Math.sin(t * 9 + s.position.x * 3) * 0.2; });
+        if (k.alive && n > 0 && Math.random() < dt * (6 + n * 9)) {
+          const a = Math.random() * TAU, r = rand(0.2, 0.8);
+          emit(k.pos.x + Math.cos(a) * r, rand(0.3, 1.2), k.pos.z + Math.sin(a) * r, rand(-0.4, 0.4), rand(1.2, 2.8) + n * 0.3, rand(-0.4, 0.4), Math.random() < 0.5 ? 0xff3a1a : 0xff9a2a, rand(0.5, 0.9), -1);
+        }
+      },
+    };
+  },
+  /* Troll Blood: a mantle of leaves circles the waist; while regenerating it glows green and sheds healing motes. */
+  trollblood(k) {
+    const g = new THREE.Group();
+    const leaves = new THREE.Group();
+    const leafMat = new THREE.MeshStandardMaterial({ color: 0x3f9a46, emissive: 0x145a1c, roughness: 0.8 });
+    for (let i = 0; i < 7; i++) {
+      const l = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.38, 4), leafMat);
+      const a = (i / 7) * TAU; l.position.set(Math.cos(a) * 0.78, 0.55 + (i % 2) * 0.12, Math.sin(a) * 0.78);
+      l.rotation.set(Math.sin(a) * 0.9, 0, -Math.cos(a) * 0.9);
+      leaves.add(l);
+    }
+    const auraMat = glowMat(0x4af06a, 0);
+    const aura = new THREE.Mesh(new THREE.SphereGeometry(1.1, 16, 12), auraMat);
+    aura.position.y = 1.1; aura.scale.set(1, 1.35, 1);
+    const ringMat = glowMat(0x6fff8a, 0);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.0, 32).rotateX(-Math.PI / 2), ringMat);
+    ring.position.y = 0.08;
+    g.add(leaves, aura, ring);
+    let glow = 0;
+    return {
+      g, parent: k.group,
+      tick(t, dt) {
+        glow = lerp(glow, k.regen && k.alive ? 1 : 0, 1 - Math.exp(-dt * 6));
+        leaves.rotation.y = t * (0.5 + glow * 1.5);
+        leafMat.emissiveIntensity = 0.5 + glow * 1.4;
+        auraMat.opacity = glow * 0.1 * (0.8 + Math.sin(t * 5) * 0.2);
+        ringMat.opacity = glow * 0.5; ring.scale.setScalar(1 + ((t * 0.8) % 1) * 0.35);
+        if (k.alive && glow > 0.5 && Math.random() < dt * 16) {
+          const a = Math.random() * TAU, r = rand(0.2, 0.9);
+          emit(k.pos.x + Math.cos(a) * r, rand(0.1, 0.8), k.pos.z + Math.sin(a) * r, rand(-0.2, 0.2), rand(1.0, 2.2), rand(-0.2, 0.2), Math.random() < 0.6 ? 0x6fff8a : 0xd8ffc0, rand(0.6, 1.0), -0.5);
+        }
+      },
+    };
+  },
+};
+
 const LEGEND_BUILD = {
   /* A huge burning blade: glowing edge, dragon horns on the guard, flames licking along it. */
   dragonblade(k) {
@@ -1579,6 +1691,7 @@ class Knight {
     this.stanceFx = null; this.fleetFx = null;
     this.mired = false; this.tarT = 0;
     this.legend = {}; this.phoenixReady = false;
+    this.perks = {}; this.rage = 0; this.regen = false; this.critFlash = 0;
   }
   setInfo(p) { this.name = p.name; this.dirty = true; }
   setStats(st) {
@@ -1586,6 +1699,22 @@ class Knight {
     this.setAnchor(st.anchor || 0);
     this.setGear(st);
     this.setLegends(st);
+    this.setPerks(st);
+  }
+  /** Keen Edge / Blood Frenzy / Troll Blood gear and auras. */
+  setPerks(st) {
+    for (const id of Object.keys(PERK_BUILD)) {
+      const want = !!st[PERK_STAT[id]], have = this.perks[id];
+      if (want && !have) {
+        const fx = PERK_BUILD[id](this);
+        fx.parent.add(fx.g);
+        this.perks[id] = fx;
+      } else if (!want && have) {
+        have.parent.remove(have.g);
+        have.g.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+        delete this.perks[id];
+      }
+    }
   }
   /** Build or remove the legendary regalia to match the stats. */
   setLegends(st) {
@@ -1687,6 +1816,7 @@ class Knight {
     if (this.fallKind) return;
     this.air = null; this.launch = null;
     for (const id in this.legend) { const aura = this.legend[id].aura; if (aura) aura.visible = false; }
+    for (const id in this.perks) this.perks[id].g.visible = false;
     if (this.wardMesh) this.wardMesh.visible = false;
     this.fallKind = kind; this.fallT = 0; this.fallY = 0; this.fallVy = kind === 'abyss' || kind === 'water' ? -1 : 0;
     this.splashed = false; this.mired = false;
@@ -1694,6 +1824,8 @@ class Knight {
   resetFall() {
     this.fallKind = null; this.fallT = 0; this.fallY = 0; this.fallVy = 0;
     this.group.visible = true;
+    for (const id in this.perks) this.perks[id].g.visible = true;
+    this.rage = 0; this.regen = false; this.critFlash = 0;
     this.group.rotation.z = 0;
     this.launch = null; this.air = null;
   }
@@ -1845,6 +1977,7 @@ class Knight {
     }
 
     for (const id in this.legend) this.legend[id].tick(performance.now() * 0.001, dt);
+    for (const id in this.perks) this.perks[id].tick(performance.now() * 0.001, dt);
     this.tag.spr.visible = this.alive;
     if (this.dirty) this.drawTag();
   }
@@ -2213,6 +2346,9 @@ socket.on('state', (m) => {
     k.burning = !!s.b;
     k.setWard(!!s.w);
     k.phoenixReady = !!s.f;
+    k.regen = !!s.rg;
+    if ((s.fz || 0) > k.rage && k.perks.frenzy) { Sfx.rage(s.fz); burst(k.pos.x, 1.2, k.pos.z, 0xff3a1a, 10 + s.fz * 3, 4, 4, 0.5); }
+    k.rage = s.fz || 0;
     if (s.i !== S.me) k.mired = !!s.m;
     if (s.i === S.me) L.javIn = s.j || 0;
     if (s.i !== S.me) { k.target.set(s.x, 0, s.z); k.targetRot = s.r; }
@@ -2326,9 +2462,17 @@ socket.on('hit', (h) => {
   burst(h.x, 1.2, h.z, 0xffffff, 6, 4, 3, 0.3, h.kx / mag, h.kz / mag);
   if (tk) tk.flash = 0.2;
   if (h.k === 'thorns') Sfx.thorns(); else Sfx.hit(heavy);
+  if (h.c) {                                         // Keen Edge critical hit
+    burst(h.x, 1.4, h.z, 0xfff0a0, 34, 9, 6, 0.6, h.kx / mag, h.kz / mag);
+    burst(h.x, 1.4, h.z, 0xffffff, 14, 6, 5, 0.4);
+    Sfx.crit();
+    S.shake = Math.max(S.shake, 0.7);
+    const ak = h.a && S.knights.get(h.a);
+    if (ak) ak.critFlash = 0.35;
+  }
 
   const mine = h.t === S.me;
-  floatText(h.x, 2.3, h.z, `-${h.d}`, mine ? 'me' : (h.k === 'thorns' ? 'thorns' : h.k === 'proj' ? 'proj' : 'hit'));
+  floatText(h.x, 2.3, h.z, h.c ? `CRIT -${h.d}` : `-${h.d}`, mine ? 'me' : (h.c ? 'crit' : h.k === 'thorns' ? 'thorns' : h.k === 'proj' ? 'proj' : 'hit'));
   if (h.heal > 0 && h.a) {
     const ak = S.knights.get(h.a);
     if (ak) { floatText(ak.pos.x, 2.6, ak.pos.z, `+${h.heal}`, 'heal'); burst(ak.pos.x, 1.2, ak.pos.z, 0xff4a5a, 8, 2, 3, 0.6); }
