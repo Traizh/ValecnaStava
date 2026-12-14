@@ -150,6 +150,20 @@ const Sfx = (() => {
       noise({ dur: 0.12, f0: 5200, f1: 1800, type: 'bandpass', q: 2, vol: 0.25 });
       tone({ f0: 160, f1: 60, dur: 0.18, type: 'sawtooth', vol: 0.18 });
     },
+    // Gale, wildfire warning and kill-cam sweep
+    wind() {
+      noise({ dur: 5.6, f0: 350, f1: 1000, q: 0.5, vol: 0.2 });
+      noise({ dur: 4.5, f0: 900, f1: 400, q: 0.7, vol: 0.12, delay: 1.2 });
+    },
+    fireWarn() {
+      tone({ f0: 130, f1: 55, dur: 1.2, type: 'sawtooth', vol: 0.2 });
+      noise({ dur: 1.8, f0: 700, f1: 160, type: 'lowpass', q: 1, vol: 0.4 });
+      for (let i = 0; i < 8; i++) noise({ dur: 0.05, f0: 3000 + Math.random() * 2500, f1: 1500, q: 3, vol: 0.12, delay: 0.3 + i * 0.17 });
+    },
+    replay() {
+      noise({ dur: 0.55, f0: 250, f1: 3500, q: 1.5, vol: 0.28 });
+      tone({ f0: 1200, f1: 200, dur: 0.45, type: 'square', vol: 0.05 });
+    },
     // Grappling Hook: chain whoosh and a metallic bite.
     hook() {
       noise({ dur: 0.22, f0: 900, f1: 3200, q: 1.2, vol: 0.25 });
@@ -2261,6 +2275,7 @@ socket.on('room', (r) => {
 socket.on('toast', (m) => toast(m));
 
 socket.on('roundStart', (d) => {
+  stopKillCam(); rec.length = 0; S.replayDone = false; S.wind = null;
   S.phase = 'countdown';
   S.picked = false;
   endFinisher();
@@ -2303,6 +2318,8 @@ socket.on('fight', () => {
 });
 
 socket.on('roundOver', (d) => {
+  stopKillCam();
+  S.wind = null;
   S.phase = 'upgrade';
   S.picked = false;
   endFinisher();
@@ -2483,6 +2500,7 @@ socket.on('roundFinisher', (d) => {
   const now = performance.now();
   S.slow = { until: now + (d.duration || 0.6) * 1000, scale: SLOWMO_SCALE };
   S.finisher = { x: d.x, z: d.z };
+  if (d.replay) S.pendingReplay = { startAt: now + (d.duration || 0.6) * 1000, ms: d.replay * 1000, victimId: d.victimId, winnerId: d.winnerId };
   $('slowmo').classList.add('on');
   // golden + red spark burst at the point of impact
   burst(d.x, 1.3, d.z, 0xffd24a, 70, 11, 8, 1.3);
@@ -3014,6 +3032,7 @@ const GAME_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown
 window.addEventListener('keydown', (e) => {
   if (typing()) return;
   if (e.code === 'KeyM') { toggleMute(); return; }
+  if (S.replay && (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape')) { e.preventDefault(); stopKillCam(); return; }
   if (S.mode !== 'match') return;
   if (GAME_KEYS.has(e.code)) e.preventDefault();
   if (e.repeat) return;
@@ -3028,6 +3047,7 @@ window.addEventListener('mousemove', (e) => {
   S.mouse.x = e.clientX; S.mouse.y = e.clientY; S.mouse.lastMove = performance.now();
 });
 window.addEventListener('mousedown', (e) => {
+  if (S.replay) { stopKillCam(); return; }
   if (S.mode !== 'match' || e.target.closest('button, .card, input')) return;
   S.mouse.x = e.clientX; S.mouse.y = e.clientY; S.mouse.lastMove = performance.now();
   updateMouseWorld();
@@ -3258,6 +3278,16 @@ socket.on('mapEvent', (d) => {
     addArrowRain(d);
     announce('ARROW RAIN!', 'Arrows fall from the sky — keep moving');
     Sfx.volley();
+  } else if (d.kind === 'wind') {
+    const now = performance.now();
+    S.wind = { dx: d.dx, dz: d.dz, start: now + d.warn * 1000, end: now + (d.warn + d.dur) * 1000, speed: d.speed };
+    $('windArrow').style.transform = `rotate(${Math.atan2(d.dz, d.dx) * 180 / Math.PI}deg)`;   // screen: +x is right, +z is down
+    announce('GALE!', 'A strong wind pushes everyone — mind the edge');
+    Sfx.wind();
+  } else if (d.kind === 'wildfire') {
+    addWildfireWarn(d);
+    announce('WILDFIRE!', 'A wall of flames sweeps the arena — run!');
+    Sfx.fireWarn();
   } else if (d.kind === 'quake') {
     addQuakeWarn(d);
     announce('EARTHQUAKE!', 'The floor is about to break — get off the cracks');
@@ -3281,6 +3311,122 @@ function tryHook() {
   const a = S.mouseWorld ? mouseAngle() : L.rot;
   L.rot = a;
   socket.emit('hook', { r: a });
+}
+
+
+/* ====================================================================== */
+/* Kill-cam: every frame of the last seconds is recorded; after the       */
+/* slow-mo finisher it is replayed from an orbiting low camera            */
+/* ====================================================================== */
+const REC_KEEP = 2600, REPLAY_FOOT = 1800, REPLAY_SPEED = 0.55;
+const rec = [];
+function recordFrame(now) {
+  const d = new Map();
+  S.knights.forEach((k, id) => {
+    const g = k.group, sp = k.swordPivot;
+    d.set(id, [g.position.x, g.position.y, g.position.z, g.rotation.x, g.rotation.y, g.rotation.z, g.scale.x,
+      sp.rotation.x, sp.rotation.y, sp.rotation.z, k.hipL.rotation.x, k.hipR.rotation.x, k.torso.rotation.x, k.torso.rotation.z, k.torso.position.y, g.visible ? 1 : 0]);
+  });
+  rec.push({ t: now, d });
+  while (rec.length && now - rec[0].t > REC_KEEP) rec.shift();
+}
+function applyRec(a, b, k) {
+  S.knights.forEach((kn, id) => {
+    const A = a.d.get(id);
+    if (!A) return;
+    const B = b.d.get(id) || A, v = (i) => A[i] + (B[i] - A[i]) * k;
+    const g = kn.group;
+    g.position.set(v(0), v(1), v(2));
+    g.rotation.set(v(3), lerpAngle(A[4], B[4], k), v(5));
+    g.scale.setScalar(v(6));
+    kn.swordPivot.rotation.set(v(7), v(8), v(9));
+    kn.hipL.rotation.x = v(10); kn.hipR.rotation.x = v(11);
+    kn.torso.rotation.x = v(12); kn.torso.rotation.z = v(13); kn.torso.position.y = v(14);
+    g.visible = (k < 0.5 ? A[15] : B[15]) > 0.5;
+  });
+}
+function startKillCam(pr) {
+  S.pendingReplay = null;
+  if (rec.length < 8 || S.mode !== 'match') return;
+  const now = performance.now(), end = rec[rec.length - 1].t, start = Math.max(rec[0].t, end - REPLAY_FOOT);
+  const total = Math.min(pr.ms - 100, (end - start) / REPLAY_SPEED);
+  const vk = S.knights.get(pr.victimId), wk = S.knights.get(pr.winnerId);
+  const base = vk && wk ? Math.atan2(wk.pos.x - vk.pos.x, wk.pos.z - vk.pos.z) + Math.PI / 2 : 0;
+  S.replay = { start, end, t0: now, total, speed: (end - start) / total, base, victim: pr.victimId, winner: pr.winnerId, idx: 0 };
+  S.replayDone = true;
+  hideBanner();
+  $('slowmo').classList.remove('on');
+  $('killcam').classList.add('on');
+  Sfx.replay();
+}
+function stopKillCam() {
+  S.pendingReplay = null;
+  if (!S.replay) return;
+  S.replay = null;
+  $('killcam').classList.remove('on');
+  if (rec.length) { const l = rec[rec.length - 1]; applyRec(l, l, 0); }   // back to the real end state (a fallen knight stays gone)
+}
+function stepReplay(now) {
+  const R = S.replay;
+  const el = now - R.t0;
+  if (el >= R.total) { stopKillCam(); return; }
+  const ph = R.start + el * R.speed;
+  let i = Math.min(R.idx, rec.length - 2);
+  while (i > 0 && rec[i].t > ph) i--;
+  while (i < rec.length - 2 && rec[i + 1].t <= ph) i++;
+  R.idx = i;
+  const a = rec[i], b = rec[i + 1] || a;
+  applyRec(a, b, b.t > a.t ? clamp((ph - a.t) / (b.t - a.t), 0, 1) : 0);
+}
+const replayFocus = new THREE.Vector3();
+function replayCamera() {
+  const R = S.replay, p = clamp((performance.now() - R.t0) / R.total, 0, 1);
+  const vk = S.knights.get(R.victim), wk = S.knights.get(R.winner);
+  replayFocus.set(0, 1.1, 0);
+  let n = 0;
+  [vk, wk].forEach((k) => { if (k) { replayFocus.x += k.group.position.x; replayFocus.z += k.group.position.z; n++; } });
+  if (n) { replayFocus.x /= n; replayFocus.z /= n; }
+  const ang = R.base + p * 1.4, r = 11 - 4 * p;
+  camPos.set(replayFocus.x + Math.sin(ang) * r, 3.4 + 1.6 * (1 - p), replayFocus.z + Math.cos(ang) * r);
+  camLook.set(replayFocus.x, 1.2, replayFocus.z);
+  camera.position.copy(camPos);
+  camera.lookAt(camLook);
+}
+
+/* ---- Gale (wind) ---- */
+function updateWind(dt, now) {
+  const w = S.wind, hud = $('windHud');
+  if (!w) { if (hud) hud.classList.add('hidden'); return; }
+  if (now > w.end) { S.wind = null; hud.classList.add('hidden'); return; }
+  hud.classList.remove('hidden');
+  hud.classList.toggle('warn', now < w.start);
+  if (now < w.start) return;
+  const n = dt * 70;
+  for (let i = 0, c = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); i < c; i++) {
+    const side = rand(-17, 17), up = -17 + rand(0, 4), y = rand(0.2, 3.2), sp = rand(16, 26);
+    const leaf = Math.random() < 0.12;
+    emit(w.dx * up + w.dz * side, y, w.dz * up - w.dx * side, w.dx * sp, leaf ? rand(0.5, 2) : rand(-0.2, 0.3), w.dz * sp, leaf ? (Math.random() < 0.5 ? 0x7a9a4a : 0x9a7a4a) : 0xdfe8ee, leaf ? 1.8 : 1.3, leaf ? 0 : 0);
+  }
+}
+/** Wildfire warning: a glowing line where the wall of flames will start. */
+function addWildfireWarn(d) {
+  if (!arenaGroup) return;
+  const ux = Math.sin(d.ang), uz = Math.cos(d.ang);
+  const cx = ux * d.start, cz = uz * d.start;
+  const m = new THREE.MeshBasicMaterial({ color: 0xff5a14, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(24, 0.06, 1.2), m);
+  bar.position.set(cx, 0.06, cz); bar.rotation.y = d.ang;
+  const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.9, 2.2, 3).rotateX(Math.PI / 2), m);   // chevron showing the travel direction
+  arrow.position.set(cx + ux * 2.6, 0.08, cz + uz * 2.6); arrow.rotation.y = d.ang; arrow.scale.y = 0.05;
+  arenaGroup.add(bar, arrow);
+  let t0 = null;
+  arena.anim.push((t, dt) => {
+    if (t0 === null) t0 = t;
+    const age = t - t0;
+    if (age > d.warn + 0.6) { bar.visible = arrow.visible = false; return; }
+    m.opacity = 0.25 + 0.35 * Math.abs(Math.sin(age * (4 + age * 4)));
+    if (Math.random() < dt * 40) { const l = rand(-12, 12); emit(cx + uz * l, 0.1, cz - ux * l, ux * rand(0.5, 2), rand(1.5, 3.5), uz * rand(0.5, 2), Math.random() < 0.5 ? 0xff7a22 : 0xffc040, rand(0.6, 1.1), -0.5); }
+  });
 }
 
 function tryDash(angle) {
@@ -3392,6 +3538,10 @@ function updateLocal(dt, nowMs) {
   L.bz += ((belt ? belt.dz * bs : 0) - L.bz) * bf;
   L.x += (vx + L.kx + L.bx) * dt;
   L.z += (vz + L.kz + L.bz) * dt;
+  if (S.wind && nowMs >= S.wind.start && nowMs < S.wind.end && !L.pull) {       // Gale: everyone drifts downwind (half as much while airborne)
+    const wk = (airborne ? 0.4 : 1) * S.wind.speed * clamp((nowMs - S.wind.start) / 500, 0, 1) * clamp((S.wind.end - nowMs) / 400, 0, 1);
+    L.x += S.wind.dx * wk * dt; L.z += S.wind.dz * wk * dt;
+  }
 
   // soft collision with other knights (airborne = we fly over them)
   const rs = 0.55 * k.size;
@@ -3437,6 +3587,7 @@ window.addEventListener('resize', resize);
 resize();
 
 function updateCamera(dt) {
+  if (S.replay) { replayCamera(); return; }
   const aspect = camera.aspect;
   const k = Math.max(1, 1.5 / aspect);
   let tx = 0, tz = 0;
@@ -3517,8 +3668,14 @@ function frame(now) {
   if (Math.abs(S.timeScale - 1) < 0.01) S.timeScale = 1;
   const dt = rdt * S.timeScale;                       // game time: knights, particles, fx, arena
   S.time += dt;
-  updateLocal(dt, now);
-  S.knights.forEach((k) => k.update(dt));
+  if (S.pendingReplay && now >= S.pendingReplay.startAt) startKillCam(S.pendingReplay);
+  if (S.replay) stepReplay(now);                      // kill-cam: knights are driven by the recording
+  else {
+    updateLocal(dt, now);
+    S.knights.forEach((k) => k.update(dt));
+    if (S.mode === 'match' && !S.replayDone && (S.phase === 'fight' || S.phase === 'finisher')) recordFrame(now);
+  }
+  updateWind(dt, now);
   updateFx(dt);
   updateParticles(dt);
   updateArena(S.time, dt);

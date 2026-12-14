@@ -46,6 +46,7 @@ const MAX_PLAYERS = 3;
 const COUNTDOWN_MS = 3000;
 const UPGRADE_MS = 15000;
 const MATCH_OVER_MS = 60000;   // MVP screen waits for everyone to click "Return to Lobby" (or this timeout)
+const REPLAY_MS = 3300;        // kill-cam replay after the slow-mo finisher (the clients play it back from their own recording)
 const FINISHER_MS = 600;       // slow-mo finisher length before the upgrade screen appears
 
 const BASE = {
@@ -833,7 +834,7 @@ function startRound(room) {
     io.to(room.code).emit('fight');
     // Map event: most rounds get one surprise somewhere in the middle of the fight.
     if (Math.random() < EVENT_CHANCE) {
-      const kinds = room.map.type === 'sunken_ruins' ? ['arrows'] : ['arrows', 'quake'];
+      const kinds = room.map.type === 'sunken_ruins' ? ['arrows', 'wind', 'wildfire'] : ['arrows', 'quake', 'wind', 'wildfire'];
       room.ev = { kind: kinds[Math.floor(Math.random() * kinds.length)], at: room.fightAt + EVENT_MIN_MS + Math.random() * (EVENT_MAX_MS - EVENT_MIN_MS), breakAt: 0, spots: null };
     }
   });
@@ -884,9 +885,10 @@ function endRound(room, winner) {
       kind: ld.kind,                       // melee | proj | thorns | fire | lava | abyss
       lx: r2(lx), lz: r2(lz),              // direction the defeated knight is launched in
       duration: FINISHER_MS / 1000,
+      replay: REPLAY_MS / 1000,
     });
     emitRoom(room);
-    schedule(room, FINISHER_MS, () => concludeRound(room, winnerId, scores));
+    schedule(room, FINISHER_MS + REPLAY_MS, () => concludeRound(room, winnerId, scores));
     return;
   }
   concludeRound(room, winnerId, scores);
@@ -1330,6 +1332,8 @@ function stepProjectiles(room, dt) {
 const EVENT_CHANCE = 0.8, EVENT_MIN_MS = 9000, EVENT_MAX_MS = 20000;
 const ARROW_WARN_MS = 1400, ARROW_R = 1.5, ARROW_DMG = 12, ARROW_COUNT = 15;
 const QUAKE_WARN_MS = 2400, QUAKE_R = 2.1;
+const WIND_WARN_MS = 1600, WIND_MS = 5000, WIND_SPEED = 3.6;                  // gale: drifts everyone (applied by each client, like ice and belts)
+const WILD_WARN_MS = 1800, WILD_STEPS = 8, WILD_STEP_MS = 500, WILD_ROW = 3.0, WILD_R = 1.7, WILD_DPS = 9, WILD_LIFE_MS = 2200;   // a wall of flames sweeping across
 
 /** A random point of solid, walkable floor (not a hazard, not inside a solid), or null. */
 function floorPoint(map, margin = 0) {
@@ -1373,6 +1377,28 @@ function stepEvents(room, now) {
       room.shots.push({ x: pt.x, z: pt.z, at: now + d * 1000 });
     }
     io.to(room.code).emit('mapEvent', { kind: 'arrows', shots, warn: ARROW_WARN_MS / 1000, r: ARROW_R });
+  } else if (ev.kind === 'wind') {
+    if (!ev.fired && now >= ev.at) {
+      ev.fired = true;
+      const a = Math.random() * Math.PI * 2;
+      io.to(room.code).emit('mapEvent', { kind: 'wind', dx: r2(Math.sin(a)), dz: r2(Math.cos(a)), warn: WIND_WARN_MS / 1000, dur: WIND_MS / 1000, speed: WIND_SPEED });
+    }
+  } else if (ev.kind === 'wildfire') {
+    if (!ev.fired && now >= ev.at) {
+      ev.fired = true; ev.step = 0; ev.nextAt = now + WILD_WARN_MS; ev.ang = Math.random() * Math.PI * 2;
+      io.to(room.code).emit('mapEvent', { kind: 'wildfire', ang: r2(ev.ang), warn: WILD_WARN_MS / 1000, start: -WILD_ROW * (WILD_STEPS - 1) / 2 });
+    } else if (ev.fired && ev.step < WILD_STEPS && now >= ev.nextAt) {
+      const ux = Math.sin(ev.ang), uz = Math.cos(ev.ang);                       // direction of travel; wx,wz = across it
+      const s = -WILD_ROW * (WILD_STEPS - 1) / 2 + ev.step * WILD_ROW;
+      for (let l = -10.5; l <= 10.6; l += WILD_ROW) {
+        const x = ux * s + uz * l, z = uz * s - ux * l;
+        if (hazardAt(map, x, z)) continue;
+        const c = constrain(map, x, z, 0.55);
+        if (Math.hypot(c.x - x, c.z - z) > 1e-6) continue;
+        room.fires.push({ id: room.nextId++, owner: null, x, z, r: WILD_R, dps: WILD_DPS, expire: now + WILD_LIFE_MS });
+      }
+      ev.step++; ev.nextAt = now + WILD_STEP_MS;
+    }
   } else if (ev.kind === 'quake') {
     if (!ev.fired && now >= ev.at) {
       ev.fired = true;

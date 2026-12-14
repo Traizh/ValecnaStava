@@ -159,6 +159,22 @@
     background: radial-gradient(ellipse at center, rgba(255,210,90,0) 38%, rgba(160,20,10,.30) 78%, rgba(40,0,0,.62) 100%); }
   #slowmo.on { opacity: 1; }
 
+  /* ---------- kill-cam replay ---------- */
+  #killcam { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .25s; z-index: 16; }
+  #killcam.on { opacity: 1; }
+  #killcam .bar { position: absolute; left: 0; right: 0; height: 11vh; background: #000; }
+  #killcam .bar.t { top: 0; } #killcam .bar.b { bottom: 0; }
+  #killcam .lbl { position: absolute; left: 24px; bottom: 3.2vh; font-weight: 900; letter-spacing: 6px; font-size: clamp(14px, 2.4vw, 24px); color: var(--parch); text-shadow: 0 2px 0 #000; }
+  #killcam .lbl i { display: inline-block; width: .6em; height: .6em; border-radius: 50%; background: #e04848; margin-right: .6em; animation: recBlink 1s steps(2) infinite; }
+  #killcam .skip { position: absolute; right: 24px; bottom: 3.6vh; font-size: 11px; letter-spacing: 3px; color: #a39369; }
+  #killcam::after { content: ''; position: absolute; inset: 0; background: radial-gradient(ellipse at center, rgba(0,0,0,0) 55%, rgba(0,0,0,.55) 100%); }
+  @keyframes recBlink { 50% { opacity: .15; } }
+
+  /* ---------- gale indicator ---------- */
+  #windHud { position: absolute; bottom: 74px; left: 50%; transform: translateX(-50%); font-size: 26px; color: #cfe6f2; text-shadow: 0 2px 0 #000; letter-spacing: 6px; }
+  #windHud #windArrow { display: inline-block; color: #9fd6f0; }
+  #windHud.warn { animation: recBlink .5s steps(2) infinite; }
+
   /* ---------- end-of-match MVP summary ---------- */
   #mvp { position: fixed; inset: 0; z-index: 30; display: flex; align-items: center; justify-content: center; padding: 18px; overflow-y: auto;
     background: radial-gradient(ellipse at center, rgba(14,9,6,.80), rgba(6,4,3,.95)); }
@@ -240,6 +256,7 @@
   <div id="hudPlayers"></div>
   <div id="hudRound"><small>ROUND</small><span id="roundNum">1</span> · FIRST TO <span id="winScore">5</span></div>
   <div id="mapBanner"><span class="mb-title" id="mapBannerTitle"></span><span class="mb-hint" id="mapBannerHint"></span></div>
+  <div id="windHud" class="hidden">💨 <span id="windArrow">➤</span></div>
   <div id="hudTopRight">
     <button id="mute" class="ghost" title="Mute (M)">🔊</button>
     <button id="btnLeaveMatch" class="ghost">Leave</button>
@@ -253,6 +270,7 @@
 </div>
 
 <div id="slowmo"></div>
+<div id="killcam"><div class="bar t"></div><div class="bar b"></div><div class="lbl"><i></i>KILL-CAM</div><div class="skip">CLICK / SPACE TO SKIP</div></div>
 <div id="banner" class="hidden"></div>
 
 <!-- Round result + upgrade picker + match over -->
