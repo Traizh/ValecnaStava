@@ -41,7 +41,14 @@ app.get('/healthz', (req, res) => res.status(200).send('ok'));
 /* ------------------------------------------------------------------ */
 const TICK_RATE = 30;          // server broadcast / simulation rate (Hz)
 const ARENA_R = 13;            // playable radius
-const WIN_SCORE = 5;           // first to 5 round wins
+const WIN_SCORE = 5;
+// --- King of the Hill (host-selectable mode) ---------------------------------------------------
+const KOTH_ROUND_MS = 75000;     // one hill round lasts this long ...
+const KOTH_TARGET = 45;          // ... or ends early when a knight banks this many crown-seconds
+const KOTH_WIN_ROUNDS = 3;       // first to 3 round wins takes the match
+const KOTH_ZONE_R = 2.4;         // radius of the crown circle
+const KOTH_RESPAWN_MS = 3000;    // fallen knights rise again after this long
+const winScoreOf = (room) => (room.mode === 'koth' ? KOTH_WIN_ROUNDS : WIN_SCORE);           // first to 5 round wins
 const MAX_PLAYERS = 3;
 const COUNTDOWN_MS = 3000;
 const UPGRADE_MS = 15000;
@@ -601,6 +608,8 @@ function createRoom() {
     returned: new Set(),
     lastDeath: null,
     autoTimer: null,
+    mode: 'classic',                   // host toggle: 'classic' (last knight standing) | 'koth' (King of the Hill)
+    koth: null,
     botsOn: true,                      // host toggle: fill empty slots with bots when the match starts
     wind: null,
     lastTick: Date.now(),
@@ -682,6 +691,8 @@ function publicRoom(room) {
     code: room.code,
     hostId: room.hostId,
     bots: room.botsOn,
+    mode: room.mode,
+    winScore: winScoreOf(room),
     inMatch: room.inMatch,
     phase: room.phase,
     round: room.round,
@@ -796,6 +807,7 @@ function startRound(room) {
   room.map = map;
   room.mapType = map.type;
   const spawnPts = shuffle(map.spawns.slice());
+  room.koth = room.mode === 'koth' ? makeKoth(room, map) : null;
   let spawnIdx = 0;
 
   const now = Date.now();
@@ -834,11 +846,16 @@ function startRound(room) {
   emitRoom(room);
   room.wind = null;
   for (const p of room.players.values()) { p.kbx = p.kbz = 0; p.forced = null; p.slowUntil = 0; }
-  io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
+  io.to(room.code).emit('roundStart', {
+    round: room.round, countdown: COUNTDOWN_MS / 1000, map,
+    mode: room.mode,
+    koth: room.koth ? { x: room.koth.x, z: room.koth.z, r: KOTH_ZONE_R, ms: KOTH_ROUND_MS, target: KOTH_TARGET } : null,
+  });
   schedule(room, COUNTDOWN_MS, () => {
     room.phase = 'fight';
     room.lastTick = Date.now();
     room.fightAt = room.lastTick;
+    if (room.koth) room.koth.endAt = room.fightAt + KOTH_ROUND_MS;
     io.to(room.code).emit('fight');
     // Map event: most rounds get one surprise somewhere in the middle of the fight.
     if (Math.random() < EVENT_CHANCE) {
@@ -848,8 +865,78 @@ function startRound(room) {
   });
 }
 
+/** Crown spot: the arena centre, or the nearest ground that is neither deadly nor blocked (lava pit, ruins, pillars...). */
+function makeKoth(room, map) {
+  let spot = null;
+  outer:
+  for (let rad = 0; rad <= 9; rad += 1.5) {
+    const steps = rad === 0 ? 1 : 12;
+    for (let k = 0; k < steps; k++) {
+      const a = (k / steps) * TAU, x = Math.sin(a) * rad, z = Math.cos(a) * rad;
+      if (hazardAt(map, x, z)) continue;
+      // the whole circle's rim must be safe and walkable
+      let ok = true;
+      for (let j = 0; j < 8 && ok; j++) {
+        const b = (j / 8) * TAU, px = x + Math.sin(b) * KOTH_ZONE_R * 0.9, pz = z + Math.cos(b) * KOTH_ZONE_R * 0.9;
+        if (hazardAt(map, px, pz)) ok = false;
+      }
+      const c = constrain(map, x, z, 0.8, false);
+      if (!ok || Math.hypot(c.x - x, c.z - z) > 0.05) continue;
+      spot = { x: r2(x), z: r2(z) };
+      break outer;
+    }
+  }
+  if (!spot) spot = { x: 0, z: 0 };
+  return { x: spot.x, z: spot.z, pts: {}, holder: null, contested: false, endAt: 0, respawn: {} };
+}
+
+/** Hill rules: tick crown points, respawn the fallen, end the round on the clock or at the target. */
+function stepKoth(room, now, dt) {
+  const k = room.koth;
+  if (!k || room.phase !== 'fight') return;
+  // respawns
+  for (const p of room.players.values()) {
+    if (p.alive) { k.respawn[p.id] = 0; continue; }
+    if (!k.respawn[p.id]) { k.respawn[p.id] = now + KOTH_RESPAWN_MS; continue; }
+    if (now < k.respawn[p.id]) continue;
+    k.respawn[p.id] = 0;
+    let sp = p.spawn;
+    if (!sp || hazardAt(room.map, sp.x, sp.z)) sp = room.map.spawns.find((q) => !hazardAt(room.map, q.x, q.z)) || { x: k.x, z: k.z };
+    p.x = sp.x; p.z = sp.z; p.rot = Math.atan2(k.x - sp.x, k.z - sp.z);
+    p.hp = p.stats.maxHp; p.alive = true; p.burning = false; p.burnUntil = 0; p.burnBy = null;
+    p.ignoreUntil = now + 400; p.airUntil = 0; p.forced = null; p.kbx = p.kbz = 0; p.slowUntil = 0; p.mired = false;
+    p.winds = 0; p.rage = 0; p.rageUntil = 0;
+    p.dashCharges = p.stats.dashCharges; p.dashStamp = now;
+    io.to(room.code).emit('respawn', { id: p.id, x: r2(p.x), z: r2(p.z), r: r2(p.rot) });
+    io.to(p.id).emit('snap', { x: r2(p.x), z: r2(p.z) });
+  }
+  // who holds the crown? exactly one knight inside the circle scores; two or more = contested
+  const inside = [];
+  for (const p of room.players.values()) {
+    if (p.alive && Math.hypot(p.x - k.x, p.z - k.z) <= KOTH_ZONE_R + 0.3 * p.stats.size) inside.push(p);
+  }
+  k.contested = inside.length > 1;
+  k.holder = inside.length === 1 ? inside[0].id : null;
+  if (k.holder) {
+    k.pts[k.holder] = (k.pts[k.holder] || 0) + dt;
+    const h = room.players.get(k.holder);
+    if (h) h.mstats.crownTime = (h.mstats.crownTime || 0) + dt;
+  }
+  // end of round
+  let best = null, bestPts = -1, tie = false;
+  for (const p of room.players.values()) {
+    const v = k.pts[p.id] || 0;
+    if (v > bestPts + 1e-6) { best = p; bestPts = v; tie = false; }
+    else if (Math.abs(v - bestPts) <= 1e-6) tie = true;
+  }
+  if (bestPts >= KOTH_TARGET || now >= k.endAt) {
+    room.lastDeath = null;
+    endRound(room, tie || bestPts <= 0 ? null : best);
+  }
+}
+
 function checkRoundEnd(room) {
-  if (room.phase !== 'fight') return;
+  if (room.phase !== 'fight' || room.mode === 'koth') return;   // hill rounds end on the clock / crown points, not on a last survivor
   const alive = [...room.players.values()].filter((p) => p.alive);
   if (alive.length > 1) return;
   endRound(room, alive[0] || null);
@@ -878,7 +965,7 @@ function endRound(room, winner) {
 
   // Slow-mo finisher: the round was just decided by a final lethal blow / ring-out / lava fall.
   // (Only when a single winner is left and the last death happened right now, not when someone merely disconnected.)
-  const ld = room.lastDeath;
+  const ld = room.mode === 'koth' ? null : room.lastDeath;
   const victim = ld ? room.players.get(ld.victimId) : null;
   if (winner && victim && victim.id !== winner.id && Date.now() - ld.at < 500) {
     let lx = victim.x - winner.x, lz = victim.z - winner.z;
@@ -907,7 +994,7 @@ function concludeRound(room, winnerId, scores) {
   room.phase = 'upgrade';
   const winner = winnerId ? room.players.get(winnerId) || null : null;
 
-  if (winner && winner.score >= WIN_SCORE) {
+  if (winner && winner.score >= winScoreOf(room)) {
     matchOver(room, winner, scores);
     return;
   }
@@ -1069,6 +1156,7 @@ function backToLobby(room, message) {
   room.pending.clear();
   room.returned = new Set();
   room.lastDeath = null;
+  room.koth = null;
   for (const p of room.players.values()) {
     p.score = 0;
     p.streak = 0;
@@ -1601,6 +1689,22 @@ function stepBots(room, now, dt) {
       nx = f.sx + (f.tx - f.sx) * e; nz = f.sz + (f.tz - f.sz) * e;
       if (k >= 1) p.forced = null;
       p.kbx = p.kbz = 0;
+    } else if (room.koth && (!foe || (fd > s.reach + 1.5 && Math.hypot(room.koth.x - p.x, room.koth.z - p.z) > KOTH_ZONE_R * 0.6))) {
+      // King of the Hill: head for the crown unless a foe is right here
+      const k = room.koth, dx = k.x - p.x, dz = k.z - p.z, d = Math.hypot(dx, dz) || 1;
+      let hx = dx / d, hz = dz / d;
+      if (botDanger(room, now, p.x + hx * 1.2, p.z + hz * 1.2)) {
+        let found = null;
+        for (const off of [0.7, -0.7, 1.4, -1.4]) {
+          const c = Math.cos(off), sn = Math.sin(off), tx = hx * c - hz * sn, tz = hx * sn + hz * c;
+          if (!botDanger(room, now, p.x + tx * 1.2, p.z + tz * 1.2)) { found = { x: tx, z: tz }; break; }
+        }
+        if (found) { hx = found.x; hz = found.z; } else { hx = 0; hz = 0; }
+      }
+      const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
+      const spd = s.speed * slow * ai.skill * 0.92;
+      nx += hx * spd * dt; nz += hz * spd * dt;
+      if (foe) p.rot = Math.atan2(foe.x - p.x, foe.z - p.z); else p.rot = Math.atan2(dx, dz);
     } else if (foe) {
       const dx = foe.x - p.x, dz = foe.z - p.z, ang = Math.atan2(dx, dz);
       const ux = dx / (fd || 1), uz = dz / (fd || 1);
@@ -1736,6 +1840,7 @@ setInterval(() => {
       stepHazards(room);
       stepFires(room, now, dt);
       stepLegends(room, now, dt);
+      stepKoth(room, now, dt);
       checkRoundEnd(room);
     }
 
@@ -1750,6 +1855,12 @@ setInterval(() => {
         rg: p.regen ? 1 : 0,                                                    // Troll Blood regenerating
       })),
       pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)), t: p.javelin ? 1 : 0 })),
+      kh: room.koth ? {
+        h: room.koth.holder, c: room.koth.contested ? 1 : 0,
+        p: Object.fromEntries([...room.players.keys()].map((id) => [id, Math.floor(room.koth.pts[id] || 0)])),
+        t: Math.max(0, Math.ceil((room.koth.endAt - now) / 1000)),
+        rs: Object.fromEntries(Object.entries(room.koth.respawn).filter(([, v]) => v).map(([id, v]) => [id, Math.max(0, Math.ceil((v - now) / 1000))])),
+      } : null,
       fr: room.fires.map((f) => ({ i: f.id, x: r2(f.x), z: r2(f.z), l: r2((f.expire - now) / 1000) })),
     });
   }
@@ -1803,6 +1914,14 @@ io.on('connection', (socket) => {
     const room = roomOf(socket);
     if (!room || room.inMatch || room.hostId !== socket.id) return;
     room.botsOn = !!on;
+    emitRoom(room);
+  });
+
+  // Host toggle: 'classic' last-knight-standing, or 'koth' King of the Hill.
+  socket.on('setMode', (m) => {
+    const room = roomOf(socket);
+    if (!room || room.inMatch || room.hostId !== socket.id) return;
+    room.mode = m === 'koth' ? 'koth' : 'classic';
     emitRoom(room);
   });
 

@@ -2261,6 +2261,7 @@ socket.on('room', (r) => {
     endFinisher();
     hideOverlay(); hideBanner();
     S.map = null;
+    clearKoth();
     if (arena.type !== 'lobby') buildArena(LOBBY_MAP, null);
     r.players.forEach((p) => {
       const k = S.knights.get(p.id);
@@ -2300,6 +2301,7 @@ socket.on('roundStart', (d) => {
       if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.hookAt = 0; L.pull = null; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
     });
   }
+  if (d.koth) { buildKoth(d.koth); announce(`ROUND ${d.round} — KING OF THE HILL`, 'Hold the crown circle alone to score · fallen knights respawn'); } else clearKoth();
   $('roundNum').textContent = d.round;
   // 3..2..1 countdown
   let n = d.countdown;
@@ -2418,6 +2420,7 @@ socket.on('state', (m) => {
     const c = S.cards[s.i];
     if (c) updateCardHp(c, k);
   }
+  if (m.kh && KOTH.on) { KOTH.holder = m.kh.h; KOTH.contested = !!m.kh.c; renderKothHud(m.kh); }
   // projectiles
   const seenP = new Set();
   for (const p of m.pr) {
@@ -2667,6 +2670,16 @@ socket.on('projBlock', (d) => {
   Sfx.clink();
 });
 
+socket.on('respawn', (d) => {
+  const k = S.knights.get(d.id);
+  if (!k) return;
+  k.resetFall(); k.alive = true; k.fall = 0; k.burning = false; k.mired = false; k.setWard(false);
+  k.hp = k.maxHp; k.dirty = true;
+  k.snapTo(d.x, d.z, d.r);
+  if (d.id === S.me) { L.x = d.x; L.z = d.z; L.rot = d.r; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.dashT = 0; L.leapT = 0; L.pull = null; }
+  burst(d.x, 0.6, d.z, 0xffe9a0, 26, 5, 5, 0.8);
+  Sfx.beep(true);
+});
 socket.on('snap', (d) => { L.x = d.x; L.z = d.z; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; });
 socket.on('connect_error', () => toast('Connection problem — retrying...'));
 socket.on('disconnect', () => {
@@ -2768,6 +2781,7 @@ const MAP_HINTS = {
   winter_wasteland: 'Ice patches make you slide · rocks and trees block slashes and javelins',
   abandoned_factory: 'Conveyor belts drag you along · crates block slashes and javelins',
 };
+const winTarget = () => (S.room && S.room.winScore) || C.WIN_SCORE;
 function showMapBanner(round, map) {
   announce(`ROUND ${round} — ${String(map.name).toUpperCase()}`, MAP_HINTS[map.type] || '');
 }
@@ -2828,6 +2842,12 @@ function renderLobby() {
   bb.classList.toggle('botsOn', bots);
   bb.classList.toggle('ghost', !bots);
   bb.disabled = !isHost;
+  const mb = $('btnMode'), koth = r.mode === 'koth';
+  mb.textContent = `${koth ? '👑 Mode: King of the Hill' : '⚔ Mode: Last Knight Standing'}${isHost ? '' : ' (host decides)'}`;
+  mb.classList.toggle('botsOn', koth);
+  mb.classList.toggle('ghost', !koth);
+  mb.disabled = !isHost;
+  $('winScore').textContent = winTarget();
   $('lobbyMsg').textContent = full
     ? 'Room full — the match begins...'
     : isHost
@@ -2851,7 +2871,7 @@ function renderHud() {
     const nm = document.createElement('span'); nm.textContent = p.name;
     if (p.id === S.me) { const me = document.createElement('span'); me.className = 'me'; me.textContent = 'YOU'; nm.appendChild(me); }
     const pips = document.createElement('span'); pips.className = 'pips';
-    let s = ''; for (let i = 0; i < C.WIN_SCORE; i++) s += i < p.score ? '★' : '☆';
+    let s = ''; for (let i = 0; i < winTarget(); i++) s += i < p.score ? '★' : '☆';
     pips.textContent = s;
     if (p.streak > 0) { const f = document.createElement('span'); f.className = 'streak'; f.textContent = `🔥${p.streak}/3`; f.title = 'Win 3 rounds in a row to claim a legendary'; nm.appendChild(f); }
     top.append(nm, pips);
@@ -3016,6 +3036,7 @@ $('btnPlayAgain').onclick = () => {
 };
 $('btnMvpLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnStart').onclick = () => { Sfx.click(); socket.emit('startMatch'); };
+$('btnMode').onclick = () => { Sfx.click(); socket.emit('setMode', S.room && S.room.mode === 'koth' ? 'classic' : 'koth'); };
 $('btnBots').onclick = () => { Sfx.click(); socket.emit('setBots', !(S.room && S.room.bots)); };
 $('btnLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnLeaveMatch').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
@@ -3668,6 +3689,107 @@ function updateHudDynamic(nowMs) {
 }
 
 let last = performance.now();
+
+/* ------------------------------------------------------------------ */
+/* King of the Hill: the crown, its floor ring and the hill HUD        */
+/* ------------------------------------------------------------------ */
+const KOTH = { group: null, ring: null, ringMat: null, glow: null, crown: null, beam: null, r: 2.4, holder: null, contested: false, on: false, x: 0, z: 0, target: 45, ms: 75000 };
+function clearKoth() {
+  if (KOTH.group) {
+    scene.remove(KOTH.group);
+    KOTH.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  }
+  KOTH.group = null; KOTH.on = false; KOTH.holder = null; KOTH.contested = false;
+  const h = $('kothHud'); if (h) h.classList.add('hidden');
+}
+function buildKoth(d) {
+  clearKoth();
+  const g = new THREE.Group();
+  g.position.set(d.x, 0, d.z);
+  KOTH.x = d.x; KOTH.z = d.z; KOTH.r = d.r; KOTH.target = d.target; KOTH.ms = d.ms;
+  const ringMat = new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(d.r - 0.18, d.r, 56), ringMat);
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.06;
+  const discMat = new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false });
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(d.r - 0.18, 48), discMat);
+  disc.rotation.x = -Math.PI / 2; disc.position.y = 0.05;
+  // low-poly crown on a short stone pedestal
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.7, 0.35, 8), new THREE.MeshStandardMaterial({ color: 0x6b655a, flatShading: true, roughness: 0.9 }));
+  ped.position.y = 0.18;
+  const goldMat = new THREE.MeshStandardMaterial({ color: 0xffc933, emissive: 0x8a5a00, emissiveIntensity: 0.9, metalness: 0.7, roughness: 0.35, flatShading: true });
+  const crown = new THREE.Group();
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.34, 0.28, 8, 1, true), goldMat);
+  band.material.side = THREE.DoubleSide;
+  crown.add(band);
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.34, 4), goldMat);
+    spike.position.set(Math.sin(a) * 0.4, 0.3, Math.cos(a) * 0.4);
+    crown.add(spike);
+    const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.06), new THREE.MeshBasicMaterial({ color: i % 2 ? 0xff4a4a : 0x4aa8ff }));
+    gem.position.set(Math.sin(a) * 0.42, 0.02, Math.cos(a) * 0.42);
+    crown.add(gem);
+  }
+  crown.position.y = 1.25;
+  const beamMat = new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: 0.16, depthWrite: false, side: THREE.DoubleSide });
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.9, 7, 14, 1, true), beamMat);
+  beam.position.y = 3.6;
+  g.add(disc, ring, ped, crown, beam);
+  scene.add(g);
+  Object.assign(KOTH, { group: g, ring, ringMat, discMat, beamMat, crown, beam, on: true });
+}
+function kothColor() {
+  if (KOTH.contested) return 0xff3a3a;
+  if (KOTH.holder && S.room) { const p = S.room.players.find((q) => q.id === KOTH.holder); if (p) return SLOT_HEX[p.slot]; }
+  return 0xffd24a;
+}
+function updateKoth(dt, t) {
+  if (!KOTH.on || !KOTH.group) return;
+  KOTH.crown.rotation.y += dt * 1.6;
+  KOTH.crown.position.y = 1.25 + Math.sin(t * 2.2) * 0.12;
+  const col = kothColor();
+  const pulse = 0.5 + 0.5 * Math.sin(t * (KOTH.contested ? 9 : 3));
+  KOTH.ringMat.color.setHex(col); KOTH.discMat.color.setHex(col); KOTH.beamMat.color.setHex(col);
+  KOTH.ringMat.opacity = 0.45 + pulse * 0.3;
+  KOTH.discMat.opacity = KOTH.holder ? 0.16 : 0.09;
+  KOTH.beamMat.opacity = KOTH.holder ? 0.24 : 0.12;
+  if (KOTH.holder && Math.random() < dt * 14) burst(KOTH.x + (Math.random() - 0.5) * 1.6, 0.4, KOTH.z + (Math.random() - 0.5) * 1.6, col, 1, 1.2, 2.5, 0.7);
+}
+function renderKothHud(kh) {
+  const el = $('kothHud');
+  if (!el || !KOTH.on) return;
+  el.classList.remove('hidden');
+  $('kothTime').textContent = `${Math.floor(kh.t / 60)}:${String(kh.t % 60).padStart(2, '0')}`;
+  const wrap = $('kothBars');
+  const players = (S.room ? S.room.players : []).slice().sort((a, b) => a.slot - b.slot);
+  if (wrap.childElementCount !== players.length) {
+    wrap.innerHTML = '';
+    players.forEach((p) => {
+      const row = document.createElement('div'); row.className = 'kbar'; row.dataset.id = p.id;
+      row.innerHTML = '<span class="kn"></span><span class="kt"><i></i></span><b></b>';
+      wrap.appendChild(row);
+    });
+  }
+  players.forEach((p) => {
+    const row = wrap.querySelector(`[data-id="${p.id}"]`);
+    if (!row) return;
+    const pts = (kh.p && kh.p[p.id]) || 0;
+    row.querySelector('.kn').textContent = p.name + (p.id === S.me ? ' ★' : '');
+    row.querySelector('i').style.width = `${Math.min(100, (pts / KOTH.target) * 100)}%`;
+    row.querySelector('i').style.background = `#${SLOT_HEX[p.slot].toString(16).padStart(6, '0')}`;
+    row.querySelector('b').textContent = pts;
+    row.classList.toggle('holding', kh.h === p.id);
+  });
+  const st = $('kothStatus');
+  if (S.phase !== 'fight') st.textContent = '';
+  else if (kh.c) st.textContent = '⚔ CONTESTED — nobody scores!';
+  else if (kh.h) { const h = players.find((p) => p.id === kh.h); st.textContent = kh.h === S.me ? '👑 You hold the crown!' : `👑 ${h ? h.name : '?'} holds the crown`; }
+  else st.textContent = 'Seize the crown!';
+  const mine = kh.rs && kh.rs[S.me];
+  $('kothRespawn').textContent = mine ? `Rising again in ${mine}…` : '';
+  $('kothRespawn').classList.toggle('hidden', !mine);
+}
+
 function frame(now) {
   requestAnimationFrame(frame);
   const rdt = Math.min(0.05, (now - last) / 1000);   // real frame time (camera, UI)
@@ -3689,6 +3811,7 @@ function frame(now) {
   updateFx(dt);
   updateParticles(dt);
   updateArena(S.time, dt);
+  updateKoth(dt, S.time);
   updateCamera(rdt);
   updateHudDynamic(now);
   renderer.render(scene, camera);

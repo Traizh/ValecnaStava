@@ -81,6 +81,22 @@
     font-weight: 700; letter-spacing: 3px; font-size: 14px; color: var(--gold); }
   #hudRound small { display: block; font-size: 10px; color: #a39369; letter-spacing: 2px; }
   /* map announcement — slides in under the round counter at the start of every round */
+  #kothHud { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); width: 260px; pointer-events: none; text-align: center;
+    background: rgba(12,10,8,.72); border: 1px solid #5b4a1f; border-radius: 8px; padding: 6px 10px 8px; }
+  #kothHud.hidden { display: none; }
+  #kothHud .kh-top { font-weight: 900; font-size: 22px; letter-spacing: 3px; color: var(--gold); text-shadow: 0 2px 0 #000; }
+  #kothHud .kh-icon { margin-right: 8px; }
+  #kothBars { margin-top: 4px; }
+  .kbar { display: flex; align-items: center; gap: 6px; font-size: 11px; margin: 3px 0; color: #cdbf9a; }
+  .kbar .kn { width: 78px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .kbar .kt { flex: 1; height: 8px; background: #2a241a; border-radius: 4px; overflow: hidden; }
+  .kbar .kt i { display: block; height: 100%; width: 0; transition: width .25s linear; }
+  .kbar b { width: 22px; text-align: right; }
+  .kbar.holding .kn, .kbar.holding b { color: #ffe27a; text-shadow: 0 0 6px #ffb800; }
+  #kothStatus { font-size: 11px; letter-spacing: 1px; color: #ffd98a; min-height: 14px; margin-top: 2px; }
+  #kothRespawn { margin-top: 3px; font-size: 12px; font-weight: 700; color: #ff9a8a; }
+  #kothRespawn.hidden { display: none; }
+  @media (max-width: 700px) { #kothHud { top: 84px; width: 210px; } }
   #mapBanner { position: absolute; top: 74px; left: 50%; transform: translateX(-50%); opacity: 0; pointer-events: none;
     min-width: 280px; max-width: 92vw; padding: 7px 38px 8px; text-align: center; white-space: nowrap;
     background: linear-gradient(90deg, rgba(20,13,9,0), rgba(20,13,9,.86) 16%, rgba(20,13,9,.86) 84%, rgba(20,13,9,0));
@@ -246,6 +262,7 @@
   <button id="btnCopy" class="ghost" style="padding:6px 14px; font-size:11px">Copy invite link</button>
   <ul id="lobbyPlayers"></ul>
   <div id="lobbyMsg"></div>
+  <button id="btnMode" class="ghost" style="width:100%; margin-bottom:12px">⚔ Mode: Last Knight Standing</button>
   <button id="btnBots" class="ghost" style="width:100%; margin-bottom:12px">🤖 Bots: ON</button>
   <div class="row">
     <button id="btnStart" class="hidden">Start Match</button>
@@ -258,6 +275,12 @@
   <div id="hudPlayers"></div>
   <div id="hudRound"><small>ROUND</small><span id="roundNum">1</span> · FIRST TO <span id="winScore">5</span></div>
   <div id="mapBanner"><span class="mb-title" id="mapBannerTitle"></span><span class="mb-hint" id="mapBannerHint"></span></div>
+  <div id="kothHud" class="hidden">
+    <div class="kh-top"><span class="kh-icon">👑</span><span id="kothTime">1:15</span></div>
+    <div id="kothBars"></div>
+    <div id="kothStatus"></div>
+    <div id="kothRespawn" class="hidden"></div>
+  </div>
   <div id="windHud" class="hidden">💨 <span id="windArrow">➤</span></div>
   <div id="hudTopRight">
     <button id="mute" class="ghost" title="Mute (M)">🔊</button>
