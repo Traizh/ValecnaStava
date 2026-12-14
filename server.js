@@ -203,6 +203,16 @@ const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const r2 = (v) => Math.round(v * 100) / 100;
 
+/* Cosmetic look: helmet + armor style. Purely visual (no stats) — the server only validates and relays it.
+   Keep these counts in sync with HELMS / ARMORS in public/client.js. */
+const HELM_COUNT = 6;
+const ARMOR_COUNT = 5;
+function cleanLook(raw) {
+  const o = raw && typeof raw === 'object' ? raw : {};
+  const pick = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  return { helm: pick(o.helm, HELM_COUNT), armor: pick(o.armor, ARMOR_COUNT) };
+}
+
 function cleanName(raw) {
   let s = typeof raw === 'string' ? raw : '';
   s = s.replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 14);
@@ -643,6 +653,7 @@ function makePlayer(id, name, slot) {
   const stats = computeStats({});
   return {
     id, name, slot,
+    look: { helm: 0, armor: 0 },
     spawn: sp,
     score: 0,
     up: {},
@@ -685,7 +696,7 @@ function publicRoom(room) {
     .sort((a, b) => a.slot - b.slot)
     .map((p) => ({
       id: p.id, name: p.name, slot: p.slot, score: p.score,
-      up: p.up, stats: p.stats, spawn: p.spawn, streak: p.streak, bot: !!p.isBot,
+      up: p.up, stats: p.stats, spawn: p.spawn, streak: p.streak, bot: !!p.isBot, look: p.look,
     }));
   return {
     code: room.code,
@@ -715,11 +726,12 @@ function roomOf(socket) {
 /* ------------------------------------------------------------------ */
 /* Room membership                                                    */
 /* ------------------------------------------------------------------ */
-function joinRoomInternal(socket, room, name) {
+function joinRoomInternal(socket, room, name, look) {
   let slot = 0;
   const used = new Set([...room.players.values()].map((p) => p.slot));
   while (used.has(slot)) slot++;
   const p = makePlayer(socket.id, name, slot);
+  p.look = cleanLook(look);
   room.players.set(socket.id, p);
   if (!room.hostId) room.hostId = socket.id;
   socket.join(room.code);
@@ -1625,6 +1637,7 @@ function addBots(room) {
     const id = `bot-${room.code}-${n}`;
     const b = makePlayer(id, names[(n - 1) % names.length], slot);
     b.isBot = true;
+    b.look = { helm: Math.floor(Math.random() * HELM_COUNT), armor: Math.floor(Math.random() * ARMOR_COUNT) };
     b.ai = { strafe: Math.random() < 0.5 ? 1 : -1, flipAt: 0, reactAt: 0, retreatUntil: 0, skill: 0.85 + Math.random() * 0.15 };
     room.players.set(id, b);
     n++;
@@ -1884,7 +1897,7 @@ io.on('connection', (socket) => {
     removePlayer(socket);
     const room = createRoom();
     if (!room) return reply({ ok: false, error: 'Could not create a room. Try again.' });
-    joinRoomInternal(socket, room, cleanName(data && data.name));
+    joinRoomInternal(socket, room, cleanName(data && data.name), data && data.look);
     reply({ ok: true, code: room.code, id: socket.id });
   });
 
@@ -1897,8 +1910,17 @@ io.on('connection', (socket) => {
     if (room.players.size >= MAX_PLAYERS) return reply({ ok: false, error: 'That room is full.' });
     if (room.players.has(socket.id)) return reply({ ok: true, code: room.code, id: socket.id });
     removePlayer(socket);
-    joinRoomInternal(socket, room, cleanName(data && data.name));
+    joinRoomInternal(socket, room, cleanName(data && data.name), data && data.look);
     reply({ ok: true, code: room.code, id: socket.id });
+  });
+
+  // Customize screen: change helmet / armor while in the lobby (the look is locked during a match).
+  socket.on('setLook', (look) => {
+    const room = roomOf(socket);
+    const p = room && room.players.get(socket.id);
+    if (!p || room.inMatch) return;
+    p.look = cleanLook(look);
+    emitRoom(room);
   });
 
   socket.on('startMatch', () => {

@@ -1400,7 +1400,178 @@ function updateParticles(dt) {
 /* ====================================================================== */
 /* Knights                                                                */
 /* ====================================================================== */
-function buildKnight(color) {
+/* ---- cosmetic looks: helmet + armor (purely visual; the server only validates the indices) ---- */
+const HELMS = [
+  { id: 'visor',   name: 'Visored Helm',     icon: '🪖' },
+  { id: 'plume',   name: 'Plumed Helm',      icon: '🪶' },
+  { id: 'horned',  name: 'Horned Helm',      icon: '🐂' },
+  { id: 'winged',  name: 'Winged Helm',      icon: '🦅' },
+  { id: 'spartan', name: 'Crested Helm',     icon: '🏛️' },
+  { id: 'crown',   name: 'Crowned Bascinet', icon: '👑' },
+];
+const ARMORS = [
+  { id: 'plate',    name: 'Steel Plate',    icon: '🛡️' },
+  { id: 'gilded',   name: 'Royal Gilded',   icon: '✨' },
+  { id: 'obsidian', name: 'Obsidian',       icon: '🌑' },
+  { id: 'mail',     name: 'Chainmail',      icon: '⛓️' },
+  { id: 'fur',      name: 'Barbarian Furs', icon: '🐻' },
+];
+function normLook(l) {
+  const o = l && typeof l === 'object' ? l : {};
+  const pick = (v, n) => (Number.isInteger(v) && v >= 0 && v < n ? v : 0);
+  return { helm: pick(o.helm, HELMS.length), armor: pick(o.armor, ARMORS.length) };
+}
+let mailTex = null;
+function mailTexture() {
+  if (mailTex) return mailTex;
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#6f7a88'; g.fillRect(0, 0, 128, 128);
+  g.lineWidth = 1.6;
+  for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) {
+    const ox = (y % 2) * 4;
+    g.strokeStyle = (x + y) % 3 ? 'rgba(210,220,235,0.75)' : 'rgba(40,46,56,0.8)';
+    g.beginPath(); g.arc(x * 8 + ox + 4, y * 8 + 4, 3.3, 0, Math.PI * 2); g.stroke();
+  }
+  mailTex = new THREE.CanvasTexture(c);
+  mailTex.wrapS = mailTex.wrapT = THREE.RepeatWrapping;
+  mailTex.repeat.set(1.5, 1.5);
+  return mailTex;
+}
+
+/** (Re)builds everything that depends on the chosen helmet / armor. `k` is a buildKnight() result or a Knight. */
+function applyLook(k, look) {
+  look = normLook(look);
+  k.look = look;
+  while (k.cosm.children.length) {                       // drop the previous look
+    const c = k.cosm.children[0];
+    k.cosm.remove(c);
+    c.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
+  }
+  k.cosmMats.forEach((m) => { const i = k.bodyMats.indexOf(m); if (i >= 0) k.bodyMats.splice(i, 1); m.dispose(); });
+  k.cosmMats.length = 0;
+
+  const C = k.slotColor;
+  const add = (geo, col, opts = {}, tint = true) => {
+    const m = new THREE.MeshStandardMaterial(Object.assign({ color: col, roughness: 0.55, metalness: 0.25 }, opts));
+    if (tint) k.bodyMats.push(m);                         // tinted materials flash when the knight is hit
+    k.cosmMats.push(m);
+    const mesh = new THREE.Mesh(geo, m);
+    mesh.castShadow = true;
+    k.cosm.add(mesh);
+    return mesh;
+  };
+  const at = (mesh, x, y, z) => { mesh.position.set(x, y, z); return mesh; };
+  const steel = 0xb9bdc6, gold = 0xd8b04c;
+  const glow = (col, i = 0.9) => ({ emissive: col, emissiveIntensity: i, roughness: 0.4 });
+
+  /* ---------- armor ---------- */
+  const A = ARMORS[look.armor].id;
+  let chestCol = C, chestOpt = {}, plateCol = steel, plateOpt = { metalness: 0.6, roughness: 0.35 };
+  let padCol = C, padOpt = {}, padK = [1, 1, 1], armCol = steel, armOpt = {};
+  if (A === 'gilded')   { plateCol = gold; plateOpt = { metalness: 0.85, roughness: 0.28 }; padCol = gold; padOpt = { metalness: 0.85, roughness: 0.3 }; armCol = 0xc8a24a; armOpt = { metalness: 0.8 }; }
+  if (A === 'obsidian') { chestCol = 0x24252d; chestOpt = { metalness: 0.7, roughness: 0.35 }; plateCol = 0x3a3c48; plateOpt = { metalness: 0.8, roughness: 0.3 }; padCol = 0x1c1d24; padOpt = { metalness: 0.7 }; armCol = 0x2c2e38; armOpt = { metalness: 0.7 }; }
+  if (A === 'mail')     { chestCol = 0xaab4c2; chestOpt = { map: mailTexture(), metalness: 0.55, roughness: 0.5 }; plateCol = null; padCol = 0x6b4a2a; padOpt = { metalness: 0.05, roughness: 0.9 }; armCol = 0xaab4c2; armOpt = { map: mailTexture(), metalness: 0.55, roughness: 0.5 }; }
+  if (A === 'fur')      { chestCol = 0x6f4a2c; chestOpt = { metalness: 0.02, roughness: 0.95 }; plateCol = 0xe3d9bd; plateOpt = { metalness: 0.05, roughness: 0.8 }; padCol = 0xd9d1bb; padOpt = { metalness: 0, roughness: 1 }; padK = [1.25, 1.35, 1.15]; armCol = 0x6f4a2c; armOpt = { metalness: 0.02, roughness: 0.95 }; }
+
+  at(add(new THREE.BoxGeometry(0.96, 0.82, 0.55), chestCol, chestOpt), 0, 1.13, 0);
+  if (plateCol !== null) {
+    const pl = add(new THREE.BoxGeometry(A === 'fur' ? 0.34 : 0.6, A === 'fur' ? 0.34 : 0.55, 0.12), plateCol, plateOpt);
+    at(pl, 0, A === 'fur' ? 1.2 : 1.15, 0.3);
+  }
+  [1, -1].forEach((sd) => {
+    const pad = add(new THREE.BoxGeometry(0.36, 0.24, 0.52), padCol, padOpt);
+    pad.scale.set(padK[0], padK[1], padK[2]);
+    at(pad, sd * 0.66, 1.46, 0);
+  });
+  at(add(new THREE.BoxGeometry(0.24, 0.6, 0.26), armCol, armOpt), 0.66, 1.15, 0);
+  // the sword arm's forearm lives on the sword pivot: restyle it to match
+  const fm = k.forearm.material;
+  fm.color.setHex(armCol); fm.metalness = armOpt.metalness !== undefined ? armOpt.metalness : 0.25; fm.roughness = armOpt.roughness !== undefined ? armOpt.roughness : 0.55;
+  fm.map = armOpt.map || null; fm.needsUpdate = true;
+
+  if (A === 'gilded') {
+    [1, -1].forEach((sd) => {
+      at(add(new THREE.BoxGeometry(0.05, 0.82, 0.58), gold, { metalness: 0.85, roughness: 0.3 }, false), sd * 0.49, 1.13, 0);
+      const sp = add(new THREE.ConeGeometry(0.07, 0.26, 5), gold, { metalness: 0.85, roughness: 0.3 }, false);
+      at(sp, sd * 0.66, 1.72, 0);
+    });
+    at(add(new THREE.BoxGeometry(0.98, 0.05, 0.58), gold, { metalness: 0.85, roughness: 0.3 }, false), 0, 1.53, 0);
+    at(add(new THREE.BoxGeometry(0.13, 0.13, 0.05), C, glow(C, 0.7), false), 0, 1.15, 0.37);   // gem in the breastplate
+  }
+  if (A === 'obsidian') {
+    at(add(new THREE.BoxGeometry(0.08, 0.6, 0.05), C, glow(C, 1.0), false), 0, 1.15, 0.37);     // glowing rune strip
+    [1, -1].forEach((sd) => {
+      at(add(new THREE.BoxGeometry(0.38, 0.05, 0.54), C, glow(C, 0.9), false), sd * 0.66, 1.6, 0);
+      at(add(new THREE.BoxGeometry(0.05, 0.5, 0.05), C, glow(C, 0.7), false), sd * 0.36, 1.13, 0.3);
+    });
+  }
+  if (A === 'mail') {
+    at(add(new THREE.BoxGeometry(0.58, 0.8, 0.08), C, { roughness: 0.9, metalness: 0.02 }), 0, 1.02, 0.31);   // tabard in the player's colour
+    at(add(new THREE.BoxGeometry(0.62, 0.1, 0.58), steel, { metalness: 0.7, roughness: 0.35 }), 0, 1.58, 0);  // gorget
+  }
+  if (A === 'fur') {
+    for (let i = 0; i < 8; i++) {                                                                              // fur mantle
+      const a = (i / 8) * Math.PI * 2;
+      const f = add(new THREE.BoxGeometry(0.24, 0.18, 0.24), 0xe9e2d0, { metalness: 0, roughness: 1 });
+      at(f, Math.sin(a) * 0.4, 1.6 + (i % 2) * 0.03, Math.cos(a) * 0.32);
+      f.rotation.set(0.2 * Math.sin(a * 3), a, 0.15 * Math.cos(a * 2));
+    }
+    [1.32, 1.12].forEach((y) => at(add(new THREE.BoxGeometry(0.7, 0.07, 0.04), C, { roughness: 0.8 }, false), 0, y, 0.29));   // war paint
+  }
+
+  /* ---------- helmet ---------- */
+  const H = HELMS[look.helm].id;
+  const dkC = new THREE.Color(C).multiplyScalar(0.6).getHex();
+  if (H === 'crown') {                                    // bare face under a gold crown
+    at(add(new THREE.BoxGeometry(0.54, 0.54, 0.54), 0xe0b48a, { metalness: 0, roughness: 0.85 }), 0, 1.8, 0);
+    at(add(new THREE.BoxGeometry(0.57, 0.15, 0.57), 0x4a2f1a, { metalness: 0, roughness: 1 }), 0, 1.99, 0);        // hair
+    at(add(new THREE.BoxGeometry(0.4, 0.2, 0.1), 0x4a2f1a, { metalness: 0, roughness: 1 }), 0, 1.58, 0.27);          // beard
+    [-1, 1].forEach((sd) => at(add(new THREE.BoxGeometry(0.07, 0.07, 0.04), 0x0a0a0c, {}, false), sd * 0.13, 1.83, 0.28));
+    at(add(new THREE.BoxGeometry(0.6, 0.1, 0.6), gold, { metalness: 0.85, roughness: 0.28 }, false), 0, 2.12, 0);
+    [[-0.26, -0.26], [0.26, -0.26], [-0.26, 0.26], [0.26, 0.26], [0, 0.27], [0, -0.27]].forEach(([x, z]) =>
+      at(add(new THREE.BoxGeometry(0.09, 0.2, 0.09), gold, { metalness: 0.85, roughness: 0.28 }, false), x, 2.27, z));
+    at(add(new THREE.BoxGeometry(0.1, 0.1, 0.04), C, glow(C, 0.9), false), 0, 2.13, 0.31);
+  } else {
+    at(add(new THREE.BoxGeometry(0.54, 0.54, 0.54), steel, { metalness: 0.65, roughness: 0.35 }), 0, 1.8, 0);
+    at(add(new THREE.BoxGeometry(0.42, 0.08, 0.06), 0x0a0a0c, {}, false), 0, 1.82, 0.28);   // visor slit
+    if (H === 'visor') {
+      at(add(new THREE.BoxGeometry(0.1, 0.32, 0.56), C), 0, 2.17, 0);                       // the classic fore-aft crest
+    } else if (H === 'plume') {
+      at(add(new THREE.BoxGeometry(0.14, 0.08, 0.4), steel, { metalness: 0.7 }), 0, 2.1, 0);
+      [[2.22, 0.06, 0.2, 0.34], [2.34, -0.1, 0.2, 0.34], [2.4, -0.28, 0.18, 0.3], [2.38, -0.46, 0.15, 0.26], [2.3, -0.6, 0.12, 0.2]].forEach(([y, z, h, d], i) => {
+        const b = add(new THREE.BoxGeometry(0.12 - i * 0.008, h, d), i % 2 ? dkC : C, { roughness: 0.9, metalness: 0 });
+        at(b, 0, y, z); b.rotation.x = 0.12 * i;
+      });
+    } else if (H === 'horned') {
+      at(add(new THREE.BoxGeometry(0.58, 0.08, 0.58), C, { metalness: 0.4 }), 0, 1.99, 0);
+      [1, -1].forEach((sd) => {
+        const base = add(new THREE.ConeGeometry(0.11, 0.46, 7), 0xe8dfc4, { metalness: 0.05, roughness: 0.7 }, false);
+        at(base, sd * 0.4, 2.08, 0); base.rotation.z = -sd * 1.15;
+        const tip = add(new THREE.ConeGeometry(0.075, 0.38, 7), 0xf3ecd8, { metalness: 0.05, roughness: 0.7 }, false);
+        at(tip, sd * 0.66, 2.3, 0); tip.rotation.z = -sd * 0.35;
+      });
+    } else if (H === 'winged') {
+      at(add(new THREE.BoxGeometry(0.08, 0.22, 0.1), C), 0, 2.13, 0.2);
+      [1, -1].forEach((sd) => {
+        for (let i = 0; i < 4; i++) {
+          const f = add(new THREE.BoxGeometry(0.04, 0.1, 0.46 - i * 0.05), i === 3 ? C : 0xf4f1e6, { metalness: 0.05, roughness: 0.8 }, false);
+          at(f, sd * (0.33 + i * 0.07), 1.98 + i * 0.11, -0.02 - i * 0.07);
+          f.rotation.z = -sd * (0.55 + i * 0.22);
+        }
+      });
+    } else if (H === 'spartan') {
+      at(add(new THREE.BoxGeometry(0.14, 0.12, 0.22), steel, { metalness: 0.7 }), 0, 2.1, 0);
+      at(add(new THREE.BoxGeometry(0.92, 0.3, 0.14), C, { roughness: 0.9, metalness: 0 }), 0, 2.26, 0);   // transverse horsehair crest
+      at(add(new THREE.BoxGeometry(0.92, 0.07, 0.16), dkC, { roughness: 0.9, metalness: 0 }), 0, 2.43, 0);
+      [1, -1].forEach((sd) => at(add(new THREE.BoxGeometry(0.06, 0.32, 0.3), steel, { metalness: 0.7 }), sd * 0.3, 1.7, 0.1));   // cheek guards
+      at(add(new THREE.BoxGeometry(0.06, 0.32, 0.06), steel, { metalness: 0.7 }), 0, 1.78, 0.3);                                // nose guard
+    }
+  }
+}
+
+function buildKnight(color, look) {
   const group = new THREE.Group();
   const bodyMats = [];
   const mk = (geo, col, opts = {}, tint = true) => {
@@ -1422,19 +1593,12 @@ function buildKnight(color) {
 
   const torso = new THREE.Group();
   torso.position.y = 0;
-  const chest = mk(new THREE.BoxGeometry(0.96, 0.82, 0.55), color); chest.position.y = 1.13;
   const belt = mk(new THREE.BoxGeometry(1.0, 0.14, 0.58), 0x5a3f22); belt.position.y = 0.76;
-  const plate = mk(new THREE.BoxGeometry(0.6, 0.55, 0.12), steel, { metalness: 0.6, roughness: 0.35 }); plate.position.set(0, 1.15, 0.3);
-  const head = mk(new THREE.BoxGeometry(0.54, 0.54, 0.54), steel, { metalness: 0.65, roughness: 0.35 }); head.position.y = 1.8;
-  const visor = mk(new THREE.BoxGeometry(0.42, 0.08, 0.06), 0x0a0a0c, {}, false); visor.position.set(0, 1.82, 0.28);
-  const crest = mk(new THREE.BoxGeometry(0.1, 0.32, 0.56), color); crest.position.y = 2.17;
-  const padL = mk(new THREE.BoxGeometry(0.36, 0.24, 0.52), color); padL.position.set(0.66, 1.46, 0);
-  const padR = mk(new THREE.BoxGeometry(0.36, 0.24, 0.52), color); padR.position.set(-0.66, 1.46, 0);
-  // shield on the left arm (world +x)
+  // shield on the left arm (world +x) — always in the player's colour so knights stay easy to tell apart
   const shield = mk(new THREE.BoxGeometry(0.12, 0.85, 0.62), color); shield.position.set(0.8, 1.08, 0.12);
   const rim = mk(new THREE.BoxGeometry(0.16, 0.92, 0.7), 0x8d8f98, { metalness: 0.7 }); rim.position.set(0.77, 1.08, 0.12); rim.scale.set(0.7, 1, 1);
-  const armL = mk(new THREE.BoxGeometry(0.24, 0.6, 0.26), steel); armL.position.set(0.66, 1.15, 0);
-  torso.add(chest, belt, plate, head, visor, crest, padL, padR, rim, shield, armL);
+  const cosm = new THREE.Group();                         // chest / plates / pauldrons / helmet: rebuilt by applyLook()
+  torso.add(belt, rim, shield, cosm);
 
   // sword arm (character's right = world -x)
   const swordPivot = new THREE.Group();
@@ -1452,7 +1616,9 @@ function buildKnight(color) {
 
   group.add(hipL, hipR, torso, swordPivot);
   group.rotation.order = 'YXZ';
-  return { group, bodyMats, hipL, hipR, torso, swordPivot, sword };
+  const k = { group, bodyMats, hipL, hipR, torso, swordPivot, sword, forearm, cosm, cosmMats: [], slotColor: color, look: null };
+  applyLook(k, look);
+  return k;
 }
 
 function makeTag() {
@@ -1714,7 +1880,7 @@ const LEGEND_BUILD = {
 class Knight {
   constructor(p) {
     this.id = p.id; this.slot = p.slot; this.name = p.name;
-    const k = buildKnight(SLOT_HEX[p.slot]);
+    const k = buildKnight(SLOT_HEX[p.slot], p.look);
     Object.assign(this, k);
     scene.add(this.group);
     this.tag = makeTag();
@@ -1742,6 +1908,12 @@ class Knight {
     this.perks = {}; this.rage = 0; this.regen = false; this.critFlash = 0;
   }
   setInfo(p) { this.name = p.name; this.dirty = true; }
+  /** Helmet / armor changed in the lobby's Customize screen. */
+  setLook(l) {
+    const n = normLook(l);
+    if (this.look && this.look.helm === n.helm && this.look.armor === n.armor) return;
+    applyLook(this, n);
+  }
   setStats(st) {
     this.maxHp = st.maxHp; this.targetSize = st.size; this.targetSword = st.swordScale; this.dirty = true;
     this.setAnchor(st.anchor || 0);
@@ -2703,6 +2875,7 @@ function syncKnights() {
     k.slot = p.slot;
     k.isLocal = p.id === S.me;
     k.setInfo(p);
+    k.setLook(p.look);
     k.setStats(p.stats);
   });
   for (const [id, k] of S.knights) if (!ids.has(id)) { k.dispose(); S.knights.delete(id); }
@@ -2737,9 +2910,17 @@ function dashDust(x, z, rot) {
 function setMode(m) {
   S.mode = m;
   if (m === 'match' && document.activeElement && document.activeElement.blur) document.activeElement.blur(); // Space must not re-trigger a focused button
-  $('menu').classList.toggle('hidden', m !== 'menu');
-  $('lobby').classList.toggle('hidden', m !== 'lobby');
-  $('hud').classList.toggle('hidden', m !== 'match');
+  if (m === 'match') S.customizing = false;
+  applyPanels();
+}
+
+/** Which centre panel is visible: menu, lobby or the Customize screen (reachable from both menus). */
+function applyPanels() {
+  const custom = !!S.customizing && (S.mode === 'menu' || S.mode === 'lobby');
+  $('menu').classList.toggle('hidden', S.mode !== 'menu' || custom);
+  $('lobby').classList.toggle('hidden', S.mode !== 'lobby' || custom);
+  $('customize').classList.toggle('hidden', !custom);
+  $('hud').classList.toggle('hidden', S.mode !== 'match');
 }
 
 function resetToMenu() {
@@ -2998,6 +3179,122 @@ function updateMvpWait() {
     : (n ? `${n}/${r.players.length} knights ready for the next match` : '');
 }
 
+/* ---- Customize: look storage, 3D preview, tabs ---- */
+const LOOK_KEY = 'ica_look';
+function loadLook() { try { return normLook(JSON.parse(tryStore(LOOK_KEY) || '{}')); } catch (e) { return normLook({}); } }
+S.look = loadLook();
+S.customizing = false;
+function saveLook() {
+  tryStore(LOOK_KEY, JSON.stringify(S.look));
+  if (S.room && !S.room.inMatch) socket.emit('setLook', S.look);     // in a lobby: everybody sees the change at once
+}
+
+// A second, tiny renderer shows the knight in its own transparent canvas inside the Customize panel.
+const LV = { ready: false, renderer: null, scene: null, camera: null, knight: null, rotY: 0.7, dragging: false, lastDrag: 0, w: 0, h: 0 };
+function lookPreviewInit() {
+  if (LV.ready) return;
+  const cv = $('lookCanvas');
+  LV.renderer = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true });
+  LV.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  LV.renderer.setClearColor(0x000000, 0);
+  LV.renderer.shadowMap.enabled = true;
+  LV.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  LV.scene = new THREE.Scene();
+  LV.camera = new THREE.PerspectiveCamera(32, 1, 0.1, 60);
+  LV.camera.position.set(0, 1.7, 6.0);
+  LV.camera.lookAt(0, 1.2, 0);
+  LV.scene.add(new THREE.HemisphereLight(0xcfd8ff, 0x3a2a20, 0.9));
+  const keyL = new THREE.DirectionalLight(0xffd9a8, 1.15);
+  keyL.position.set(3.5, 6, 4.5); keyL.castShadow = true;
+  keyL.shadow.mapSize.set(1024, 1024);
+  Object.assign(keyL.shadow.camera, { left: -3, right: 3, top: 3, bottom: -3, near: 1, far: 20 });
+  LV.scene.add(keyL);
+  const rim = new THREE.DirectionalLight(0x7aa0ff, 0.7); rim.position.set(-4, 3, -4); LV.scene.add(rim);
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.6, 0.18, 40), new THREE.MeshStandardMaterial({ color: 0x4a443d, roughness: 0.95 }));
+  ped.position.y = -0.09; ped.receiveShadow = true; LV.scene.add(ped);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.25, 1.36, 48).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xd9b45a }));
+  ring.position.y = 0.005; LV.scene.add(ring);
+  // drag to rotate
+  cv.addEventListener('pointerdown', (e) => { LV.dragging = true; LV.lastX = e.clientX; try { cv.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ } });
+  cv.addEventListener('pointermove', (e) => { if (!LV.dragging) return; LV.rotY += (e.clientX - LV.lastX) * 0.012; LV.lastX = e.clientX; LV.lastDrag = performance.now(); });
+  const end = () => { LV.dragging = false; LV.lastDrag = performance.now(); };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  LV.ready = true;
+}
+function lookPreviewBuild() {
+  if (LV.knight) {
+    LV.scene.remove(LV.knight.group);
+    LV.knight.group.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach((m) => m.dispose()); });
+  }
+  const me = S.room && S.room.players.find((p) => p.id === S.me);
+  const k = buildKnight(SLOT_HEX[me ? me.slot : 0], S.look);       // your lobby colour, or blue in the main menu
+  k.swordPivot.rotation.set(-1.0, -0.2, 0);
+  k.group.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+  LV.scene.add(k.group);
+  LV.knight = k;
+}
+function lookPreviewFrame(now, rdt) {
+  if (!S.customizing || !LV.ready || !LV.knight) return;
+  const cv = $('lookCanvas');
+  if (cv.clientWidth && (cv.clientWidth !== LV.w || cv.clientHeight !== LV.h)) {
+    LV.w = cv.clientWidth; LV.h = cv.clientHeight;
+    LV.renderer.setSize(LV.w, LV.h, false);
+    LV.camera.aspect = LV.w / LV.h; LV.camera.updateProjectionMatrix();
+  }
+  if (!LV.dragging && now - LV.lastDrag > 1500) LV.rotY += rdt * 0.6;   // slow turntable when idle
+  const k = LV.knight, t = now * 0.001;
+  k.group.rotation.y = LV.rotY;
+  k.torso.position.y = Math.sin(t * 2) * 0.015;                          // breathing
+  k.swordPivot.rotation.x = -1.0 + Math.sin(t * 1.6) * 0.05;
+  LV.renderer.render(LV.scene, LV.camera);
+}
+function setLookPart(part) {
+  S.look = normLook(Object.assign({}, S.look, part));
+  saveLook();
+  if (LV.knight) applyLook(LV.knight, S.look);
+  renderLookUI();
+}
+function renderLookUI() {
+  const chips = (id, list, key) => {
+    const box = $(id);
+    box.innerHTML = '';
+    list.forEach((it, i) => {
+      const b = document.createElement('button');
+      b.className = 'chip' + (S.look[key] === i ? ' sel' : '');
+      b.title = it.name;
+      const ic = document.createElement('span'); ic.className = 'ic'; ic.textContent = it.icon;
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = it.name;
+      b.append(ic, nm);
+      b.onclick = () => { Sfx.init(); Sfx.click(); setLookPart({ [key]: i }); };
+      box.appendChild(b);
+    });
+  };
+  chips('helmChips', HELMS, 'helm');
+  chips('armorChips', ARMORS, 'armor');
+  $('helmName').textContent = HELMS[S.look.helm].name;
+  $('armorName').textContent = ARMORS[S.look.armor].name;
+}
+function showCustomize(on) {
+  if (on && S.mode !== 'menu' && S.mode !== 'lobby') return;
+  S.customizing = !!on;
+  applyPanels();
+  if (on) {
+    lookPreviewInit();
+    lookPreviewBuild();
+    renderLookUI();
+    LV.w = LV.h = 0;               // force a resize on the next frame (the canvas was hidden until now)
+  }
+}
+// The Play / Customize tabs exist in the main menu, the lobby and the Customize screen itself.
+document.querySelectorAll('.tab-play').forEach((b) => { b.onclick = () => { Sfx.init(); Sfx.click(); showCustomize(false); }; });
+document.querySelectorAll('.tab-custom').forEach((b) => { b.onclick = () => { Sfx.init(); Sfx.click(); showCustomize(true); }; });
+$('btnLookDone').onclick = () => { Sfx.click(); showCustomize(false); };
+$('btnLookRandom').onclick = () => {
+  Sfx.init(); Sfx.click();
+  setLookPart({ helm: Math.floor(Math.random() * HELMS.length), armor: Math.floor(Math.random() * ARMORS.length) });
+};
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && S.customizing) showCustomize(false); });
+
 /* ---- menu / lobby buttons ---- */
 const nameInput = $('name');
 nameInput.value = tryStore('ica_name') || '';
@@ -3016,13 +3313,13 @@ function afterEnter(res) {
 }
 $('btnCreate').onclick = () => {
   Sfx.init(); Sfx.click();
-  socket.emit('createRoom', { name: getName() }, afterEnter);
+  socket.emit('createRoom', { name: getName(), look: S.look }, afterEnter);
 };
 $('btnJoin').onclick = () => {
   Sfx.init(); Sfx.click();
   const code = $('code').value.trim().toUpperCase();
   if (code.length !== 4) { $('menuErr').textContent = 'Enter the 4-letter room code.'; return; }
-  socket.emit('joinRoom', { name: getName(), code }, afterEnter);
+  socket.emit('joinRoom', { name: getName(), code, look: S.look }, afterEnter);
 };
 $('code').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
 $('code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btnJoin').click(); });
@@ -3815,6 +4112,7 @@ function frame(now) {
   updateCamera(rdt);
   updateHudDynamic(now);
   renderer.render(scene, camera);
+  lookPreviewFrame(now, rdt);
 }
 requestAnimationFrame(frame);
 
