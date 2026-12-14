@@ -150,6 +150,26 @@ const Sfx = (() => {
       noise({ dur: 0.12, f0: 5200, f1: 1800, type: 'bandpass', q: 2, vol: 0.25 });
       tone({ f0: 160, f1: 60, dur: 0.18, type: 'sawtooth', vol: 0.18 });
     },
+    // Grappling Hook: chain whoosh and a metallic bite.
+    hook() {
+      noise({ dur: 0.22, f0: 900, f1: 3200, q: 1.2, vol: 0.25 });
+      for (let i = 0; i < 6; i++) tone({ f0: 1800 + i * 90, f1: 1200, dur: 0.04, type: 'square', vol: 0.05, delay: i * 0.025 });
+    },
+    hookHit() {
+      tone({ f0: 260, f1: 90, dur: 0.18, type: 'sawtooth', vol: 0.25 });
+      tone({ f0: 1500, f1: 900, dur: 0.12, type: 'square', vol: 0.1 });
+      noise({ dur: 0.1, f0: 4000, f1: 1500, type: 'bandpass', q: 3, vol: 0.2 });
+    },
+    // Arrow rain: a rising warning horn and a hail of thunks.
+    volley() {
+      tone({ f0: 196, f1: 294, dur: 0.7, type: 'sawtooth', vol: 0.16 });
+      tone({ f0: 294, f1: 392, dur: 0.9, type: 'sawtooth', vol: 0.12, delay: 0.5 });
+      noise({ dur: 1.4, f0: 600, f1: 4200, q: 0.8, vol: 0.14, delay: 0.3 });
+    },
+    arrowHit() {
+      noise({ dur: 0.07, f0: 3200, f1: 900, type: 'bandpass', q: 2, vol: 0.18 });
+      tone({ f0: 210, f1: 90, dur: 0.08, type: 'triangle', vol: 0.16 });
+    },
     // Blood Frenzy: a growl that rises with every stack.
     rage(n) {
       const b = 90 + n * 18;
@@ -1447,8 +1467,22 @@ function legendAura(color, radius) {
 
 
 /* ---- Battle perks (Keen Edge / Blood Frenzy / Troll Blood): visible gear + effects, not counted as legendary ---- */
-const PERK_STAT = { keen: 'keen', frenzy: 'frenzy', trollblood: 'troll' };
+const PERK_STAT = { keen: 'keen', frenzy: 'frenzy', trollblood: 'troll', grapple: 'grapple' };
 const PERK_BUILD = {
+  /* Grappling Hook: a coiled chain with an iron hook on the hip. */
+  grapple(k) {
+    const g = new THREE.Group();
+    const iron = new THREE.MeshStandardMaterial({ color: 0x8a8f99, metalness: 0.9, roughness: 0.35 });
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.045, 6, 14), iron);
+    coil.position.set(0.55, 0.62, -0.18); coil.rotation.y = Math.PI / 2;
+    const coil2 = coil.clone(); coil2.position.x += 0.0; coil2.position.y -= 0.1; coil2.scale.setScalar(0.85);
+    const hook = new THREE.Mesh(new THREE.TorusGeometry(0.12, 0.04, 6, 10, Math.PI * 1.4), iron);
+    hook.position.set(0.58, 0.32, -0.18); hook.rotation.y = Math.PI / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.2, 5), iron);
+    tip.position.set(0.58, 0.46, -0.1); tip.rotation.x = 0.6;
+    g.add(coil, coil2, hook, tip);
+    return { g, parent: k.group, tick(t) { hook.rotation.z = Math.sin(t * 2 + k.slot) * 0.06; } };
+  },
   /* Keen Edge: the blade burns with a golden edge and throws glints; flares white on a critical hit. */
   keen(k) {
     const g = new THREE.Group();
@@ -2180,7 +2214,7 @@ const S = {
   finisher: null,     // { x, z } camera focus during the finisher
   zoom: 1,            // camera distance multiplier (smoothed)
 };
-const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, dashCharges: 1, dashStamp: 0, lastDash: 0, javIn: 0, flight: 0, lastSend: 0 };
+const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, dashCharges: 1, dashStamp: 0, lastDash: 0, javIn: 0, flight: 0, lastSend: 0, hookAt: 0, hookDur: 6000, pull: null };
 const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
@@ -2248,7 +2282,7 @@ socket.on('roundStart', (d) => {
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
       k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot);
-      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
+      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.hookAt = 0; L.pull = null; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
     });
   }
   $('roundNum').textContent = d.round;
@@ -2985,6 +3019,7 @@ window.addEventListener('keydown', (e) => {
   if (e.repeat) return;
   S.keys[e.code] = true;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') tryDash(null);
+  if (e.code === 'KeyE') tryHook();
 });
 window.addEventListener('keyup', (e) => { S.keys[e.code] = false; });
 window.addEventListener('blur', () => { S.keys = {}; S.mouse.down = false; });
@@ -3052,6 +3087,200 @@ function refillDash(now) {
   const max = S.stats.dashCharges || 1;
   L.dashCharges = Math.min(max, L.dashCharges + (now - L.dashStamp) / (S.stats.dashCd * 1000));
   L.dashStamp = now;
+}
+
+
+/* ====================================================================== */
+/* Grappling Hook + map events (arrow rain / earthquake)                  */
+/* ====================================================================== */
+const ironMat = () => new THREE.MeshStandardMaterial({ color: 0x8a8f99, metalness: 0.9, roughness: 0.35 });
+/** The chain flies out, bites, and (if it pulled) stays taut to the dragged foe. */
+function addHookFx(d) {
+  const o = S.knights.get(d.a), v = d.t ? S.knights.get(d.t) : null;
+  const mat = ironMat();
+  const chain = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.09, 1), mat);
+  const head = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.6, 5).rotateX(Math.PI / 2), mat);
+  scene.add(chain, head);
+  const ext = 0.14, tot = d.pull ? 0.5 : 0.4;
+  const O = new THREE.Vector3(), H = new THREE.Vector3(), T = new THREE.Vector3(), tmp = new THREE.Vector3();
+  let burstDone = false;
+  fxList.push({
+    life: tot, max: tot,
+    tick(dt) {
+      this.life -= dt;
+      const age = tot - this.life;
+      O.set(o ? o.pos.x : d.x1, 1.3, o ? o.pos.z : d.z1);
+      T.set(d.x2, 1.1, d.z2);
+      if (age < ext) H.lerpVectors(O, T, age / ext);
+      else if (d.pull && v) H.set(v.pos.x, 1.1, v.pos.z);
+      else H.lerpVectors(T, O, clamp((age - ext) / (tot - ext), 0, 1));
+      if (age >= ext && d.t && !burstDone) { burstDone = true; burst(d.x2, 1.2, d.z2, 0xd8dde6, 14, 5, 3, 0.4); Sfx.hookHit(); }
+      const len = Math.max(0.05, O.distanceTo(H));
+      chain.position.copy(O).lerp(H, 0.5);
+      chain.scale.set(1, 1, len);
+      chain.lookAt(H);
+      head.position.copy(H);
+      tmp.copy(H).multiplyScalar(2).sub(O);
+      head.lookAt(tmp);
+      return this.life > 0;
+    },
+    dispose() { scene.remove(chain, head); chain.geometry.dispose(); head.geometry.dispose(); mat.dispose(); },
+  });
+}
+
+function holeTex() {
+  return cachedTex('quakeHole', () => canvasTex(256, 256, (g, w, h) => {
+    const gr = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, w / 2);
+    gr.addColorStop(0, '#000'); gr.addColorStop(0.72, '#050407'); gr.addColorStop(0.9, '#2a1a10'); gr.addColorStop(1, 'rgba(40,24,14,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, w, h);
+    g.strokeStyle = 'rgba(0,0,0,0.9)'; g.lineWidth = 3;
+    for (let i = 0; i < 12; i++) { const a = (i / 12) * TAU + Math.random() * 0.3; let x = w / 2 + Math.cos(a) * w * 0.4, y = h / 2 + Math.sin(a) * h * 0.4; g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 4; k++) { x += Math.cos(a) * 9 + rand(-7, 7); y += Math.sin(a) * 9 + rand(-7, 7); g.lineTo(x, y); } g.stroke(); }
+  }, 1, 1));
+}
+
+let lastArrowSfx = 0;
+/** Arrow rain: red warning circles, then arrows hammer down one after another. */
+function addArrowRain(d) {
+  if (!arenaGroup) return;
+  const r = d.r;
+  const discGeo = new THREE.CircleGeometry(r, 24).rotateX(-Math.PI / 2);
+  const ringGeo = new THREE.RingGeometry(r - 0.14, r, 28).rotateX(-Math.PI / 2);
+  const shaftGeo = new THREE.CylinderGeometry(0.045, 0.045, 1.8, 5), tipGeo = new THREE.ConeGeometry(0.11, 0.32, 6).rotateX(Math.PI), fletchGeo = new THREE.BoxGeometry(0.22, 0.3, 0.02);
+  const wood = new THREE.MeshStandardMaterial({ color: 0x7a5530, roughness: 0.9 }), steel = ironMat(), feather = new THREE.MeshBasicMaterial({ color: 0xe8e0d0 });
+  const shots = d.shots.map((s) => {
+    const dm = new THREE.MeshBasicMaterial({ color: 0xff2a1a, transparent: true, opacity: 0.1, depthWrite: false });
+    const rm = new THREE.MeshBasicMaterial({ color: 0xff5a30, transparent: true, opacity: 0.6, depthWrite: false });
+    const disc = new THREE.Mesh(discGeo, dm), ring = new THREE.Mesh(ringGeo, rm);
+    disc.position.set(s.x, 0.05, s.z); ring.position.set(s.x, 0.06, s.z);
+    const arrow = new THREE.Group();
+    const shaft = new THREE.Mesh(shaftGeo, wood); shaft.position.y = 1.2;
+    const tip = new THREE.Mesh(tipGeo, steel); tip.position.y = 0.15;
+    const f1 = new THREE.Mesh(fletchGeo, feather); f1.position.y = 2.0;
+    const f2 = f1.clone(); f2.rotation.y = Math.PI / 2;
+    arrow.add(shaft, tip, f1, f2); arrow.position.set(s.x, 40, s.z); arrow.visible = false;
+    arenaGroup.add(disc, ring, arrow);
+    return { s, disc, ring, arrow, dm, rm, done: false };
+  });
+  let t0 = null;
+  arena.anim.push((t) => {
+    if (t0 === null) t0 = t;
+    const age = t - t0;
+    shots.forEach((o) => {
+      if (o.done) return;
+      const left = o.s.d - age;
+      if (left > 0) {
+        const k = clamp(1 - left / (d.warn + 1.5), 0, 1);
+        o.dm.opacity = 0.08 + 0.2 * k; o.rm.opacity = 0.4 + 0.4 * Math.abs(Math.sin(age * (6 + 10 * k)));
+        if (left < 0.4) { o.arrow.visible = true; o.arrow.position.y = (left / 0.4) * 26; }
+      } else {
+        o.done = true;
+        o.disc.visible = o.ring.visible = o.arrow.visible = false;
+        burst(o.s.x, 0.4, o.s.z, 0xd9b27a, 12, 5, 5, 0.5);
+        burst(o.s.x, 0.4, o.s.z, 0xffffff, 4, 3, 3, 0.3);
+        if (performance.now() - lastArrowSfx > 70) { lastArrowSfx = performance.now(); Sfx.arrowHit(); }
+        const lk = localKnight();
+        if (lk && Math.hypot(lk.pos.x - o.s.x, lk.pos.z - o.s.z) < 4) S.shake = Math.max(S.shake, 0.25);
+      }
+    });
+  });
+}
+
+/** Earthquake: shaking cracked warning circles; later the floor really breaks (see addQuakeHoles). */
+function addQuakeWarn(d) {
+  if (!arenaGroup) return;
+  const tex = holeTex();
+  const warns = d.spots.map((s) => {
+    const dm = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.0, depthWrite: false });
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(s.r, 28).rotateX(-Math.PI / 2), dm);
+    const rm = new THREE.MeshBasicMaterial({ color: 0xff8a2a, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(s.r - 0.18, s.r, 32).rotateX(-Math.PI / 2), rm);
+    disc.position.set(s.x, 0.045, s.z); ring.position.set(s.x, 0.055, s.z);
+    arenaGroup.add(disc, ring);
+    return { s, disc, ring, dm, rm };
+  });
+  arena.quakeWarn = warns;
+  let t0 = null;
+  arena.anim.push((t, dt) => {
+    if (t0 === null) t0 = t;
+    const age = t - t0, k = clamp(age / d.warn, 0, 1);
+    warns.forEach((w) => {
+      if (!w.disc.visible) return;
+      w.dm.opacity = 0.65 * k;
+      w.rm.opacity = 0.3 + 0.5 * Math.abs(Math.sin(age * (5 + 12 * k)));
+      w.ring.scale.setScalar(1 + Math.sin(age * 30) * 0.015 * k);
+      if (Math.random() < dt * (10 + 50 * k)) { const a = Math.random() * TAU, rr = Math.random() * w.s.r; emit(w.s.x + Math.cos(a) * rr, 0.1, w.s.z + Math.sin(a) * rr, rand(-0.5, 0.5), rand(1, 3), rand(-0.5, 0.5), Math.random() < 0.5 ? 0xb4a58a : 0x6e6354, rand(0.5, 0.9), 7); }
+    });
+    if (age < d.warn + 0.2) S.shake = Math.max(S.shake, 0.3 + 0.7 * k);
+  });
+}
+function addQuakeHoles(holes) {
+  if (!arenaGroup) return;
+  (arena.quakeWarn || []).forEach((w) => { w.disc.visible = false; w.ring.visible = false; });
+  arena.quakeWarn = null;
+  const tex = holeTex();
+  holes.forEach((s) => {
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(s.r, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: tex, color: 0xffffff, transparent: true, depthWrite: false }));
+    disc.position.set(s.x, 0.05, s.z);
+    const inner = new THREE.Mesh(new THREE.CircleGeometry(s.r * 0.86, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000 }));
+    inner.position.set(s.x, 0.055, s.z);
+    const rm = new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const rim = new THREE.Mesh(new THREE.RingGeometry(s.r * 0.84, s.r * 0.92, 32).rotateX(-Math.PI / 2), rm);
+    rim.position.set(s.x, 0.06, s.z);
+    arenaGroup.add(disc, inner, rim);
+    for (let i = 0; i < 4; i++) {                                 // jagged teeth around the edge
+      const a = (i / 4) * TAU + 0.4, c = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.5, 4), new THREE.MeshStandardMaterial({ color: 0x5a5249, roughness: 1, flatShading: true }));
+      c.position.set(s.x + Math.cos(a) * s.r * 0.97, 0.15, s.z + Math.sin(a) * s.r * 0.97); c.rotation.set(rand(-0.4, 0.4), rand(0, 3), rand(-0.4, 0.4));
+      arenaGroup.add(c);
+    }
+    burst(s.x, 0.3, s.z, 0x8a7a66, 40, 7, 9, 1.0);
+    burst(s.x, 0.3, s.z, 0xff8a2a, 22, 5, 7, 0.8);
+    arena.anim.push((t, dt) => {
+      rm.opacity = 0.55 + Math.sin(t * 3 + s.x) * 0.2;
+      if (Math.random() < dt * 5) emit(s.x + rand(-s.r, s.r) * 0.7, 0.1, s.z + rand(-s.r, s.r) * 0.7, rand(-0.2, 0.2), rand(0.8, 1.8), rand(-0.2, 0.2), 0xff6a1a, rand(0.6, 1.1), -0.3);
+    });
+  });
+}
+
+socket.on('hook', (d) => {
+  addHookFx(d);
+  Sfx.hook();
+  const k = S.knights.get(d.a);
+  if (k) { k.rot = Math.atan2(d.x2 - d.x1, d.z2 - d.z1); k.startSlash(0.3); }
+  if (d.a === S.me) { L.hookAt = performance.now() + d.cd * 1000; L.hookDur = d.cd * 1000; }
+  if (d.pull && d.t === S.me) {                    // we own our movement: fly through the air towards the hooker
+    L.pull = { sx: L.x, sz: L.z, tx: d.tx, tz: d.tz, t: 0, dur: 0.34 };
+    L.kx = L.kz = 0; L.dashT = 0;
+    S.shake = Math.max(S.shake, 0.8);
+  }
+});
+socket.on('mapEvent', (d) => {
+  if (d.kind === 'arrows') {
+    addArrowRain(d);
+    announce('ARROW RAIN!', 'Arrows fall from the sky — keep moving');
+    Sfx.volley();
+  } else if (d.kind === 'quake') {
+    addQuakeWarn(d);
+    announce('EARTHQUAKE!', 'The floor is about to break — get off the cracks');
+    Sfx.tremor();
+  }
+});
+socket.on('quakeBreak', (d) => {
+  addQuakeHoles(d.holes);
+  announce('THE FLOOR BREAKS!', 'The holes are bottomless');
+  Sfx.collapse();
+  S.shake = Math.max(S.shake, 1.8);
+});
+
+function tryHook() {
+  if (!canAct() || !S.stats || !S.stats.grapple) return;
+  const now = performance.now();
+  if (now < L.hookAt) return;
+  L.hookAt = now + 400;                            // optimistic lock until the server answers
+  L.hookDur = 400;
+  updateMouseWorld();
+  const a = S.mouseWorld ? mouseAngle() : L.rot;
+  L.rot = a;
+  socket.emit('hook', { r: a });
 }
 
 function tryDash(angle) {
@@ -3172,6 +3401,13 @@ function updateLocal(dt, nowMs) {
     const d = Math.hypot(dx, dz), min = rs + 0.55 * o.size;
     if (d < min && d > 0.0001) { L.x += (dx / d) * (min - d); L.z += (dz / d) * (min - d); }
   }
+  if (L.pull) {                                      // Grappling Hook: dragged towards the hooker, straight over whatever lies between
+    const pl = L.pull; pl.t += dt;
+    const kk = Math.min(1, pl.t / pl.dur), e = 1 - (1 - kk) * (1 - kk);
+    L.x = pl.sx + (pl.tx - pl.sx) * e; L.z = pl.sz + (pl.tz - pl.sz) * e;
+    L.kx = L.kz = 0;
+    if (kk >= 1) L.pull = null;
+  }
   const cc = constrainPos(S.map, L.x, L.z, rs, airborne); // walls + pillars; the bridge edge and the lava are NOT blocked
   L.x = cc.x; L.z = cc.z;
 
@@ -3257,6 +3493,12 @@ function updateHudDynamic(nowMs) {
   $('dashLbl').textContent = (S.stats.leap > 0 ? 'LEAP' : 'DASH') + (max > 1 ? ` ×${Math.floor(L.dashCharges)}` : '');
   $('atkLbl').textContent = S.stats.javelin > 0 && L.javIn ? `SLASH · 🔱${L.javIn}` : 'SLASH';
   ca.style.width = `${a * 100}%`; ca.classList.toggle('cool', a < 1);
+  const hb = $('hookBox');
+  if (hb) {
+    const has = S.stats.grapple > 0;
+    hb.classList.toggle('hidden', !has); $('ctlHook').classList.toggle('hidden', !has);
+    if (has) { const hp = clamp(1 - (L.hookAt - nowMs) / (L.hookDur || 6000), 0, 1); $('cdHook').style.width = `${hp * 100}%`; $('cdHook').classList.toggle('cool', hp < 1); }
+  }
   cd.style.width = `${d * 100}%`; cd.classList.toggle('cool', L.dashCharges < 1);
   if (!$('overlay').classList.contains('hidden') && !$('timerWrap').classList.contains('hidden')) {
     const left = clamp((S.overlayEnd - nowMs) / S.overlayTotal, 0, 1);

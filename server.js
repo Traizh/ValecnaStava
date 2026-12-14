@@ -86,6 +86,7 @@ const UPGRADES = [
   { id: 'twinstride', name: 'Twin Stride',       icon: '🌀', desc: '+1 stored dash charge. Works with Blink Step and Heroic Leap.' },
   { id: 'aegis',      name: "Guardian's Aegis",  icon: '💠', desc: 'A ward blocks one sword or projectile hit, then recharges in 7s.' },
   { id: 'warhorn',    name: 'War Horn',          icon: '📯', desc: 'Every dash, blink or leap blasts nearby foes away for light damage.' },
+  { id: 'grapple',    name: 'Grappling Hook',    icon: '🪝', desc: 'Press E: hurl a hook that yanks the foe in your aim straight to you. Lethal over lava and chasms. 6s cooldown.' },
   { id: 'keenedge',   name: 'Keen Edge',         icon: '🎯', desc: '25% chance for a critical hit that deals double damage (+15% chance per stack). The blade glints gold.' },
   { id: 'frenzy',     name: 'Blood Frenzy',      icon: '😤', desc: 'Every hit you land stacks +8% damage (up to 5 stacks, lasts 4s). A red aura grows with your rage.' },
   { id: 'trollblood', name: 'Troll Blood',       icon: '🌿', desc: 'After 2.5s without being hit you regenerate 6 health per second. Wreathed in green.' },
@@ -111,6 +112,7 @@ function computeStats(up) {
   const aegis = n('aegis');
   const horn = n('warhorn');
   const keen = n('keenedge');
+  const grapple = n('grapple');
   const frenzy = n('frenzy');
   const troll = n('trollblood');
   return {
@@ -152,6 +154,11 @@ function computeStats(up) {
     hornR: horn ? 3.6 * (1 + 0.25 * (horn - 1)) : 0,
     hornKb: horn ? 13 * (1 + 0.25 * (horn - 1)) : 0,
     hornDmg: horn ? 6 : 0,
+    // --- Grappling Hook ---
+    grapple,
+    hookRange: grapple ? 11 + 2 * (grapple - 1) : 0,
+    hookCd: grapple ? 6 * Math.pow(0.8, grapple - 1) : 0,
+    hookDmg: grapple ? 6 : 0,
     // --- battle perks: strong in any arena ---
     keen,
     critChance: keen ? Math.min(0.75, 0.25 + 0.15 * (keen - 1)) : 0,
@@ -470,6 +477,7 @@ function pickMapType(prev) {
 /** 'abyss' | 'lava' | 'water' | null — is this point deadly? (bridge: off the stone; lava: inside the pool) */
 function hazardAt(map, x, z) {
   if (!map) return null;
+  if (map.holes) for (const h of map.holes) if (Math.hypot(x - h.x, z - h.z) < h.r) return 'abyss';   // Earthquake: broken floor
   if (map.type === 'bridge') {
     for (const r of map.rects) {
       if (x >= r.x0 - EDGE_TOL && x <= r.x1 + EDGE_TOL && z >= r.z0 - EDGE_TOL && z <= r.z1 + EDGE_TOL) return null;
@@ -582,6 +590,7 @@ function createRoom() {
     map: null,
     mapType: null,
     projectiles: [],
+    shots: [], ev: null,
     fires: [],
     nextId: 1,
     token: 0,
@@ -635,6 +644,7 @@ function makePlayer(id, name, slot) {
     lastSnap: 0,
     rejects: 0,
     offers: null,
+    hookAt: 0,                        // Grappling Hook ready time
     rerolled: false,                  // the free reroll of the current upgrade pick
     mstats: newMatchStats(),
     airUntil: 0,
@@ -769,6 +779,8 @@ function startRound(room) {
   room.phase = 'countdown';
   room.projectiles = [];
   room.fires = [];
+  room.shots = [];
+  room.ev = null;
   room.pending.clear();
   room.lastDeath = null;
 
@@ -792,6 +804,7 @@ function startRound(room) {
     p.offers = null;
     p.lastSlash = 0;
     p.lastDash = 0;
+    p.hookAt = 0;
     p.ignoreUntil = now + 300;
     p.airUntil = 0;
     p.lastAttacker = null;
@@ -818,6 +831,11 @@ function startRound(room) {
     room.lastTick = Date.now();
     room.fightAt = room.lastTick;
     io.to(room.code).emit('fight');
+    // Map event: most rounds get one surprise somewhere in the middle of the fight.
+    if (Math.random() < EVENT_CHANCE) {
+      const kinds = room.map.type === 'sunken_ruins' ? ['arrows'] : ['arrows', 'quake'];
+      room.ev = { kind: kinds[Math.floor(Math.random() * kinds.length)], at: room.fightAt + EVENT_MIN_MS + Math.random() * (EVENT_MAX_MS - EVENT_MIN_MS), breakAt: 0, spots: null };
+    }
   });
 }
 
@@ -1120,7 +1138,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
 
   // Knockback: big knights resist it, Heavy Anchor cuts it (x0.4 per stack), Gust Slash multiplies it (+100% per stack).
-  let kb = (kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : kind === 'bolt' ? 4 : kind === 'nova' ? 14 : BASE.knock) / tgt.stats.size;
+  let kb = (kind === 'hook' ? 0 : kind === 'arrow' ? 5 : kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : kind === 'bolt' ? 4 : kind === 'nova' ? 14 : BASE.knock) / tgt.stats.size;
   kb *= tgt.stats.kbIn;
   if (atk) kb *= atk.stats.kbOut;
   const frosty = !!(atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.frost > 0);
@@ -1306,9 +1324,110 @@ function stepProjectiles(room, dt) {
 }
 
 /** Authoritative ring-out / lava detection for the active layout. */
+/* ------------------------------------------------------------------ */
+/* Map events (arrow rain / earthquake) and Grappling Hook             */
+/* ------------------------------------------------------------------ */
+const EVENT_CHANCE = 0.8, EVENT_MIN_MS = 9000, EVENT_MAX_MS = 20000;
+const ARROW_WARN_MS = 1400, ARROW_R = 1.5, ARROW_DMG = 12, ARROW_COUNT = 15;
+const QUAKE_WARN_MS = 2400, QUAKE_R = 2.1;
+
+/** A random point of solid, walkable floor (not a hazard, not inside a solid), or null. */
+function floorPoint(map, margin = 0) {
+  for (let i = 0; i < 80; i++) {
+    const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * (ARENA_R - 2 - margin);
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (hazardAt(map, x, z)) continue;
+    const c = constrain(map, x, z, 0.55);
+    if (Math.hypot(c.x - x, c.z - z) > 1e-6) continue;
+    return { x: r2(x), z: r2(z) };
+  }
+  return null;
+}
+
+function stepEvents(room, now) {
+  const map = room.map, ev = room.ev;
+  if (!map) return;
+  // pending arrow impacts
+  if (room.shots.length) {
+    const due = room.shots.filter((s) => s.at <= now);
+    if (due.length) {
+      room.shots = room.shots.filter((s) => s.at > now);
+      for (const s of due) {
+        for (const p of room.players.values()) {
+          if (!p.alive) continue;
+          const dx = p.x - s.x, dz = p.z - s.z, d = Math.hypot(dx, dz);
+          if (d < ARROW_R + 0.4 * p.stats.size) applyDamage(room, null, p, ARROW_DMG, d > 0.01 ? dx / d : 1, d > 0.01 ? dz / d : 0, 'arrow');
+        }
+      }
+    }
+  }
+  if (!ev) return;
+  if (ev.kind === 'arrows' && !ev.fired && now >= ev.at) {
+    ev.fired = true;
+    const shots = [];
+    for (let i = 0; i < ARROW_COUNT; i++) {
+      const pt = floorPoint(map);
+      if (!pt) continue;
+      const d = (ARROW_WARN_MS + i * 170) / 1000;
+      shots.push({ x: pt.x, z: pt.z, d: r2(d) });
+      room.shots.push({ x: pt.x, z: pt.z, at: now + d * 1000 });
+    }
+    io.to(room.code).emit('mapEvent', { kind: 'arrows', shots, warn: ARROW_WARN_MS / 1000, r: ARROW_R });
+  } else if (ev.kind === 'quake') {
+    if (!ev.fired && now >= ev.at) {
+      ev.fired = true;
+      const spots = [];
+      for (let i = 0; i < 2; i++) {
+        for (let t = 0; t < 30; t++) {
+          const pt = floorPoint(map);
+          if (pt && spots.every((s) => Math.hypot(s.x - pt.x, s.z - pt.z) > QUAKE_R * 2.6)) { spots.push({ x: pt.x, z: pt.z, r: QUAKE_R }); break; }
+        }
+      }
+      if (!spots.length) { room.ev = null; return; }
+      ev.spots = spots; ev.breakAt = now + QUAKE_WARN_MS;
+      io.to(room.code).emit('mapEvent', { kind: 'quake', spots, warn: QUAKE_WARN_MS / 1000 });
+    } else if (ev.fired && ev.spots && ev.breakAt && now >= ev.breakAt) {
+      map.holes = (map.holes || []).concat(ev.spots);
+      room.fires = room.fires.filter((f) => !hazardAt(map, f.x, f.z));
+      io.to(room.code).emit('quakeBreak', { holes: ev.spots });
+      ev.breakAt = 0;
+    }
+  }
+}
+
+/** Grappling Hook: yank the foe in the aimed direction straight to the thrower. Anything between them is crossed, lava included. */
+function doHook(room, p, rot) {
+  const now = Date.now(), s = p.stats;
+  if (room.phase !== 'fight' || !p.alive || !s.grapple || now < p.hookAt) return;
+  p.rot = rot;
+  const fx = Math.sin(rot), fz = Math.cos(rot);
+  let best = null, bd = Infinity;
+  for (const t of room.players.values()) {
+    if (t === p || !t.alive || now < t.airUntil) continue;
+    const dx = t.x - p.x, dz = t.z - p.z, fwd = dx * fx + dz * fz, perp = Math.abs(dx * fz - dz * fx);
+    if (fwd < 1.5 || fwd > s.hookRange || perp > 0.9 * t.stats.size + 0.45) continue;
+    let blocked = false;                                  // walls / pillars / crates stop the chain
+    const d = Math.hypot(dx, dz);
+    for (let k = 1; k < d / 0.5 && !blocked; k++) blocked = !!projectileBlock(room.map, p.x + (dx / d) * k * 0.5, p.z + (dz / d) * k * 0.5);
+    if (!blocked && fwd < bd) { best = t; bd = fwd; }
+  }
+  p.hookAt = now + s.hookCd * 1000 * (best ? 1 : 0.4);   // a miss recovers faster
+  const ev = { a: p.id, t: best ? best.id : null, x1: r2(p.x), z1: r2(p.z), x2: r2(best ? best.x : p.x + fx * s.hookRange * 0.8), z2: r2(best ? best.z : p.z + fz * s.hookRange * 0.8), cd: r2(s.hookCd * (best ? 1 : 0.4)), pull: 0, tx: 0, tz: 0 };
+  if (best) {
+    const dx = best.x - p.x, dz = best.z - p.z, d = Math.hypot(dx, dz) || 1;
+    const stop = 0.55 * p.stats.size + 0.55 * best.stats.size + 0.5;
+    const warded = best.stats.aegis > 0 && now >= best.wardReadyAt;
+    if (!warded) { ev.pull = 1; ev.tx = r2(p.x + (dx / d) * stop); ev.tz = r2(p.z + (dz / d) * stop); }
+    io.to(room.code).emit('hook', ev);
+    applyDamage(room, p, best, s.hookDmg, -dx / d, -dz / d, 'hook');   // sets lastAttacker: a pulled-in death is credited to the hooker
+    return;
+  }
+  io.to(room.code).emit('hook', ev);
+}
+
 function stepHazards(room) {
   const map = room.map;
-  if (!map || !['bridge', 'lava_pit', 'sunken_ruins', 'battlements'].includes(map.type)) return;
+  if (!map || (!['bridge', 'lava_pit', 'sunken_ruins', 'battlements'].includes(map.type) && !(map.holes && map.holes.length))) return;
   const now = Date.now();
   for (const p of room.players.values()) {
     if (!p.alive) continue;
@@ -1426,6 +1545,7 @@ setInterval(() => {
     if (room.phase === 'fight') {
       stepProjectiles(room, dt);
       stepArena(room, now);
+      stepEvents(room, now);
       stepHazards(room);
       stepFires(room, now, dt);
       stepLegends(room, now, dt);
@@ -1541,6 +1661,13 @@ io.on('connection', (socket) => {
     if (!room || !d || !isNum(d.r)) return;
     const p = room.players.get(socket.id);
     if (p) doSlash(room, p, d.r);
+  });
+
+  socket.on('hook', (d) => {
+    const room = roomOf(socket);
+    if (!room || !d || !isNum(d.r)) return;
+    const p = room.players.get(socket.id);
+    if (p) doHook(room, p, d.r);
   });
 
   socket.on('dash', (d) => {
