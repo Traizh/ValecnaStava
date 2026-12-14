@@ -2820,12 +2820,21 @@ function renderLobby() {
   }
   const isHost = r.hostId === S.me;
   $('btnStart').classList.toggle('hidden', !isHost);
-  $('btnStart').disabled = r.players.length < 2;
-  $('lobbyMsg').textContent = r.players.length >= 3
+  const bots = !!r.bots, full = r.players.length >= 3;
+  $('btnStart').disabled = r.players.length < 2 && !bots;
+  const bb = $('btnBots');
+  bb.classList.toggle('hidden', full);                                     // a full room has no empty slot to fill
+  bb.textContent = `🤖 Bots: ${bots ? 'ON' : 'OFF'}${isHost ? '' : ' (host decides)'}`;
+  bb.classList.toggle('botsOn', bots);
+  bb.classList.toggle('ghost', !bots);
+  bb.disabled = !isHost;
+  $('lobbyMsg').textContent = full
     ? 'Room full — the match begins...'
     : isHost
-      ? (r.players.length < 2 ? 'Share the code. You need at least 2 knights.' : 'Start now, or wait for a third knight.')
-      : 'Waiting for the host to start the match...';
+      ? (bots
+        ? (r.players.length < 2 ? 'Start now: bots will fill the empty slots. Or share the code for friends.' : 'Start now: bots fill the empty slot, or wait for a third knight.')
+        : (r.players.length < 2 ? 'Share the code. You need at least 2 knights (or turn bots on).' : 'Start now, or wait for a third knight.'))
+      : (bots ? 'Waiting for the host to start — empty slots will be filled by bots.' : 'Waiting for the host to start the match...');
 }
 
 function renderHud() {
@@ -3007,6 +3016,7 @@ $('btnPlayAgain').onclick = () => {
 };
 $('btnMvpLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnStart').onclick = () => { Sfx.click(); socket.emit('startMatch'); };
+$('btnBots').onclick = () => { Sfx.click(); socket.emit('setBots', !(S.room && S.room.bots)); };
 $('btnLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnLeaveMatch').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnCopy').onclick = () => {

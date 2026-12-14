@@ -41,6 +41,7 @@
   button:hover:not(:disabled) { filter: brightness(1.12); transform: translateY(-1px); }
   button:active:not(:disabled) { transform: translateY(1px); }
   button:disabled { opacity: .45; cursor: not-allowed; }
+  button.botsOn { background: linear-gradient(#7fe08c, #3f9a4f); color: #10200f; border-color: #1f5a2a; }
   button.ghost { background: transparent; color: var(--parch); border-color: var(--gold-dim); }
   .row { display: flex; gap: 10px; }
   .row > * { flex: 1; }
@@ -235,7 +236,7 @@
     <button id="btnJoin" style="flex:0 0 120px">Join</button>
   </div>
   <div id="menuErr" class="err"></div>
-  <div class="hint">First to <b>5</b> round wins takes the crown.<br>Round losers choose a power-up — the winner gets nothing.<br>Every round is a new arena — and the map decides which cards shine.</div>
+  <div class="hint">First to <b>5</b> round wins takes the crown.<br>Play solo or with friends — <b>bots</b> fill the empty slots (host can switch them off).<br>Round losers choose a power-up — the winner gets nothing.<br>Every round is a new arena — and the map decides which cards shine.</div>
 </div>
 
 <!-- ============ LOBBY ============ -->
@@ -245,6 +246,7 @@
   <button id="btnCopy" class="ghost" style="padding:6px 14px; font-size:11px">Copy invite link</button>
   <ul id="lobbyPlayers"></ul>
   <div id="lobbyMsg"></div>
+  <button id="btnBots" class="ghost" style="width:100%; margin-bottom:12px">🤖 Bots: ON</button>
   <div class="row">
     <button id="btnStart" class="hidden">Start Match</button>
     <button id="btnLeave" class="ghost">Leave</button>

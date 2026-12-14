@@ -381,6 +381,7 @@ function stepArena(room, now) {
       p.padAt = now;
       p.airUntil = now + map.launchDur * 1000 + 150;   // airborne: clears tar, blocks and drops until touchdown
       io.to(room.code).emit('launch', { id: p.id, i, tx: map.pads[i].tx, tz: map.pads[i].tz, dur: map.launchDur });
+      if (p.isBot) p.forced = { sx: p.x, sz: p.z, tx: map.pads[i].tx, tz: map.pads[i].tz, t0: now, dur: map.launchDur * 1000 };
     }
   }
 }
@@ -600,6 +601,8 @@ function createRoom() {
     returned: new Set(),
     lastDeath: null,
     autoTimer: null,
+    botsOn: true,                      // host toggle: fill empty slots with bots when the match starts
+    wind: null,
     lastTick: Date.now(),
   };
   rooms.set(code, room);
@@ -673,11 +676,12 @@ function publicRoom(room) {
     .sort((a, b) => a.slot - b.slot)
     .map((p) => ({
       id: p.id, name: p.name, slot: p.slot, score: p.score,
-      up: p.up, stats: p.stats, spawn: p.spawn, streak: p.streak,
+      up: p.up, stats: p.stats, spawn: p.spawn, streak: p.streak, bot: !!p.isBot,
     }));
   return {
     code: room.code,
     hostId: room.hostId,
+    bots: room.botsOn,
     inMatch: room.inMatch,
     phase: room.phase,
     round: room.round,
@@ -727,13 +731,13 @@ function removePlayer(socket) {
   socket.leave(room.code);
   socket.data.code = null;
 
-  if (room.players.size === 0) {
+  if (humansOf(room).length === 0) {                       // nobody human left (bots do not keep a room alive)
     clearTimers(room);
     if (room.autoTimer) clearTimeout(room.autoTimer);
     rooms.delete(room.code);
     return;
   }
-  if (room.hostId === socket.id) room.hostId = room.players.keys().next().value;
+  if (room.hostId === socket.id) room.hostId = humansOf(room)[0].id;
   if (room.autoTimer && room.players.size < MAX_PLAYERS) {
     clearTimeout(room.autoTimer);
     room.autoTimer = null;
@@ -758,7 +762,9 @@ function removePlayer(socket) {
 /* Match flow                                                         */
 /* ------------------------------------------------------------------ */
 function startMatch(room) {
-  if (room.inMatch || room.players.size < 2) return;
+  if (room.inMatch || (room.players.size < 2 && !room.botsOn)) return;
+  if (room.botsOn) addBots(room);
+  if (room.players.size < 2) return;
   clearTimers(room);
   room.inMatch = true;
   room.round = 0;
@@ -826,6 +832,8 @@ function startRound(room) {
     p.rage = 0; p.rageUntil = 0; p.regen = false;
   }
   emitRoom(room);
+  room.wind = null;
+  for (const p of room.players.values()) { p.kbx = p.kbz = 0; p.forced = null; p.slowUntil = 0; }
   io.to(room.code).emit('roundStart', { round: room.round, countdown: COUNTDOWN_MS / 1000, map });
   schedule(room, COUNTDOWN_MS, () => {
     room.phase = 'fight';
@@ -933,6 +941,7 @@ function concludeRound(room, winnerId, scores) {
   for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, canReroll: true, timeout: UPGRADE_MS / 1000 });
   if (legend) io.to(legend.id).emit('offers', { offers: legend.offers, legendary: true, timeout: UPGRADE_MS / 1000 });
   emitRoom(room);
+  botPicks(room);
 
   schedule(room, UPGRADE_MS + 250, () => {
     // Timer ran out: auto-pick a random offered card for anyone who hasn't chosen.
@@ -1044,11 +1053,12 @@ function matchOver(room, winner, scores) {
 /** The MVP screen stays up until every knight clicked "Play Again / Return to Lobby" (or the timeout hits). */
 function checkReturn(room) {
   if (room.phase !== 'over') return;
-  if ([...room.players.keys()].every((id) => room.returned.has(id))) backToLobby(room, null);
+  if (humansOf(room).every((p) => room.returned.has(p.id))) backToLobby(room, null);
 }
 
 function backToLobby(room, message) {
   clearTimers(room);
+  removeBots(room);
   room.inMatch = false;
   room.phase = 'lobby';
   room.round = 0;
@@ -1153,6 +1163,11 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     // Frostbite Edge: the victim's client slows itself (sp = slow fraction, sd = seconds)
     sp: frosty ? r2(atk.stats.frostSlow) : 0, sd: frosty ? r2(atk.stats.frostDur) : 0,
   });
+
+  if (tgt.isBot) {                                       // bots have no client to apply the knockback / chill for them
+    tgt.kbx = (tgt.kbx || 0) + dx * kb; tgt.kbz = (tgt.kbz || 0) + dz * kb;
+    if (frosty) { tgt.slowUntil = Date.now() + atk.stats.frostDur * 1000; tgt.slowK = 1 - atk.stats.frostSlow; }
+  }
 
   if (kind === 'melee' && atk && atk.id !== tgt.id && atk.stats.dragonblade) {
     tgt.burnUntil = now + 3000;
@@ -1381,6 +1396,7 @@ function stepEvents(room, now) {
     if (!ev.fired && now >= ev.at) {
       ev.fired = true;
       const a = Math.random() * Math.PI * 2;
+      room.wind = { dx: Math.sin(a), dz: Math.cos(a), start: now + WIND_WARN_MS, end: now + WIND_WARN_MS + WIND_MS, speed: WIND_SPEED };
       io.to(room.code).emit('mapEvent', { kind: 'wind', dx: r2(Math.sin(a)), dz: r2(Math.cos(a)), warn: WIND_WARN_MS / 1000, dur: WIND_MS / 1000, speed: WIND_SPEED });
     }
   } else if (ev.kind === 'wildfire') {
@@ -1443,6 +1459,7 @@ function doHook(room, p, rot) {
     const dx = best.x - p.x, dz = best.z - p.z, d = Math.hypot(dx, dz) || 1;
     const stop = 0.55 * p.stats.size + 0.55 * best.stats.size + 0.5;
     const warded = best.stats.aegis > 0 && now >= best.wardReadyAt;
+    if (!warded && best.isBot) best.forced = { sx: best.x, sz: best.z, tx: p.x + (dx / d) * stop, tz: p.z + (dz / d) * stop, t0: now, dur: 340 };
     if (!warded) { ev.pull = 1; ev.tx = r2(p.x + (dx / d) * stop); ev.tz = r2(p.z + (dz / d) * stop); }
     io.to(room.code).emit('hook', ev);
     applyDamage(room, p, best, s.hookDmg, -dx / d, -dz / d, 'hook');   // sets lastAttacker: a pulled-in death is credited to the hooker
@@ -1503,6 +1520,149 @@ function stepFires(room, now, dt) {
 }
 
 /** Legendary effects that run over time: Dragonfire burn, Storm Crown lightning, Phoenix rebirth. */
+
+/* ------------------------------------------------------------------ */
+/* Bots: server-driven knights that fill empty slots                    */
+/* ------------------------------------------------------------------ */
+const BOT_NAMES = ['🤖 Clank', '🤖 Rusty', '🤖 Tinplate', '🤖 Gearhart'];
+const BOT_BAN = new Set(['blink', 'leap', 'grapple']);     // abilities that need a real client to steer them
+const humansOf = (room) => [...room.players.values()].filter((p) => !p.isBot);
+
+function addBots(room) {
+  const used = new Set([...room.players.values()].map((p) => p.slot));
+  const names = shuffle(BOT_NAMES.slice());
+  let n = 1;
+  for (let slot = 0; slot < MAX_PLAYERS && room.players.size < MAX_PLAYERS; slot++) {
+    if (used.has(slot)) continue;
+    const id = `bot-${room.code}-${n}`;
+    const b = makePlayer(id, names[(n - 1) % names.length], slot);
+    b.isBot = true;
+    b.ai = { strafe: Math.random() < 0.5 ? 1 : -1, flipAt: 0, reactAt: 0, retreatUntil: 0, skill: 0.85 + Math.random() * 0.15 };
+    room.players.set(id, b);
+    n++;
+  }
+}
+function removeBots(room) {
+  for (const [id, p] of [...room.players]) if (p.isBot) room.players.delete(id);
+}
+function botPickUpgrade(offers) {
+  const ok = offers.filter((id) => !BOT_BAN.has(id));
+  const pool = ok.length ? ok : offers;
+  return pool[Math.floor(Math.random() * pool.length)];
+}
+function botPicks(room) {
+  for (const id of [...room.pending]) {
+    const b = room.players.get(id);
+    if (!b || !b.isBot || !b.offers) continue;
+    schedule(room, 700 + Math.random() * 1500, () => {
+      if (room.phase === 'upgrade' && room.pending.has(id) && b.offers) { applyPick(room, b, botPickUpgrade(b.offers)); onPicked(room); }
+    });
+  }
+}
+
+/** Would standing here hurt (hazard, fire, incoming arrows, a cracking floor, a sinking platform, a launch pad)? */
+function botDanger(room, now, x, z) {
+  const map = room.map;
+  if (hazardAt(map, x, z)) return true;
+  const m = map.type === 'bridge' ? 0.5 : 0.8;                       // keep clear of the edge: a single knock would send a bot over it
+  if (hazardAt(map, x + m, z) || hazardAt(map, x - m, z) || hazardAt(map, x, z + m) || hazardAt(map, x, z - m)) return true;
+  for (const pad of map.pads || []) if (Math.hypot(x - pad.x, z - pad.z) < pad.r + 0.6) return true;
+  for (const f of room.fires) if (Math.hypot(x - f.x, z - f.z) < f.r + 0.7) return true;
+  for (const s of room.shots) if (s.at - now < 1900 && Math.hypot(x - s.x, z - s.z) < ARROW_R + 0.8) return true;
+  const ev = room.ev;
+  if (ev && ev.kind === 'quake' && ev.spots && ev.breakAt) for (const s of ev.spots) if (Math.hypot(x - s.x, z - s.z) < s.r + 0.9) return true;
+  if (map.type === 'sunken_ruins' && map.sinking !== null) {
+    const d = Math.hypot(x, z);
+    if (d >= map.innerR - 0.5) {
+      const a = quadAngle(map.sinking), along = x * Math.sin(a) + z * Math.cos(a);
+      if (Math.acos(clamp(along / d, -1, 1)) <= map.quadHalf + 0.15) return true;
+    }
+  }
+  return false;
+}
+
+function stepBots(room, now, dt) {
+  const map = room.map;
+  if (!map) return;
+  for (const p of room.players.values()) {
+    if (!p.isBot || !p.alive) continue;
+    const ai = p.ai, s = p.stats;
+    const airborne = now < p.airUntil;
+    let foe = null, fd = Infinity;
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive) continue;
+      const d = Math.hypot(t.x - p.x, t.z - p.z);
+      if (d < fd) { fd = d; foe = t; }
+    }
+    let nx = p.x, nz = p.z;
+
+    if (p.forced) {                                           // pulled by a hook / thrown by a catapult: a scripted flight
+      const f = p.forced, k = clamp((now - f.t0) / f.dur, 0, 1), e = 1 - (1 - k) * (1 - k);
+      nx = f.sx + (f.tx - f.sx) * e; nz = f.sz + (f.tz - f.sz) * e;
+      if (k >= 1) p.forced = null;
+      p.kbx = p.kbz = 0;
+    } else if (foe) {
+      const dx = foe.x - p.x, dz = foe.z - p.z, ang = Math.atan2(dx, dz);
+      const ux = dx / (fd || 1), uz = dz / (fd || 1);
+      const reach = s.reach * 1.0;
+      if (now >= ai.flipAt) { ai.strafe = Math.random() < 0.5 ? 1 : -1; ai.flipAt = now + 700 + Math.random() * 1100; }
+      // desired direction
+      let mx = 0, mz = 0;
+      let low = p.hp < s.maxHp * 0.3 && foe.hp > p.hp * 1.2 && now >= (ai.braveUntil || 0);
+      if (low) {                                                                                  // hurt knights back off for a moment, then fight on
+        if (!ai.fleeStart) ai.fleeStart = now;
+        if (now - ai.fleeStart > 1500) { ai.braveUntil = now + 5000; ai.fleeStart = 0; low = false; }
+      } else ai.fleeStart = 0;
+      if (now < ai.retreatUntil || low) { mx = -ux; mz = -uz; }                                   // back off after a swing / when hurting
+      else if (fd > reach * 0.9) { mx = ux + -uz * ai.strafe * 0.35; mz = uz + ux * ai.strafe * 0.35; }
+      else if (fd < reach * 0.5) { mx = -ux * 0.6 + -uz * ai.strafe * 0.6; mz = -uz * 0.6 + ux * ai.strafe * 0.6; }
+      else { mx = -uz * ai.strafe; mz = ux * ai.strafe; }                                         // circle the foe
+      let ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
+      // pick the first safe heading (straight, then fanning out); escape when already standing in danger
+      const inDanger = botDanger(room, now, p.x, p.z);
+      let best = null;
+      for (const off of [0, 0.7, -0.7, 1.4, -1.4, 2.1, -2.1, Math.PI]) {
+        const c = Math.cos(off), sn = Math.sin(off);
+        const hx = mx * c - mz * sn, hz = mx * sn + mz * c;
+        if (!botDanger(room, now, p.x + hx * 1.0, p.z + hz * 1.0) && !botDanger(room, now, p.x + hx * 2.0, p.z + hz * 2.0)) { best = { x: hx, z: hz }; break; }
+      }
+      if (!best && inDanger) {                                                                     // surrounded: run to the nearest safe-looking spot
+        for (let k = 0; k < 16 && !best; k++) { const a = (k / 16) * Math.PI * 2, hx = Math.sin(a), hz = Math.cos(a); if (!botDanger(room, now, p.x + hx * 2.5, p.z + hz * 2.5)) best = { x: hx, z: hz }; }
+      }
+      if (best) {
+        const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
+        const spd = s.speed * slow * ai.skill * 0.92;
+        nx += best.x * spd * dt; nz += best.z * spd * dt;
+      }
+      // face the foe, swing when in reach
+      p.rot = ang;
+      if (fd < reach + 0.3 && now >= ai.reactAt && now - p.lastSlash >= s.attackCd * 1000 * (1.05 + Math.random() * 0.4)) {
+        doSlash(room, p, ang);
+        ai.retreatUntil = now + 250 + Math.random() * 250;
+        ai.reactAt = now + 150 + Math.random() * 200;
+      } else if (fd >= reach + 0.3) ai.reactAt = now + 220 + Math.random() * 200;               // reaction time after closing in
+    }
+
+    // outside forces: knockback, belts, gale
+    if (!p.forced) {
+      p.kbx = (p.kbx || 0) * Math.exp(-dt * 7); p.kbz = (p.kbz || 0) * Math.exp(-dt * 7);
+      let ox = p.kbx, oz = p.kbz;
+      if (!airborne && map.belts) for (const b of map.belts) if (Math.abs(p.x - b.x) <= b.hx && Math.abs(p.z - b.z) <= b.hz) { ox += b.dx * (map.beltSpeed || 0); oz += b.dz * (map.beltSpeed || 0); break; }
+      const w = room.wind;
+      if (w && now >= w.start && now < w.end) { const k = (airborne ? 0.4 : 1) * w.speed * clamp((now - w.start) / 500, 0, 1) * clamp((w.end - now) / 400, 0, 1); ox += w.dx * k; oz += w.dz * k; }
+      nx += ox * dt; nz += oz * dt;
+    }
+    // soft collision with other knights
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive || airborne) continue;
+      const dx = nx - t.x, dz = nz - t.z, d = Math.hypot(dx, dz), min = 0.55 * (s.size + t.stats.size);
+      if (d < min && d > 0.0001) { nx += (dx / d) * (min - d); nz += (dz / d) * (min - d); }
+    }
+    const c = constrain(map, nx, nz, 0.55 * s.size, airborne);
+    p.x = c.x; p.z = c.z;
+  }
+}
+
 function stepLegends(room, now, dt) {
   for (const p of room.players.values()) {
     p.regen = false;
@@ -1569,6 +1729,7 @@ setInterval(() => {
     room.lastTick = now;
 
     if (room.phase === 'fight') {
+      stepBots(room, now, dt);
       stepProjectiles(room, dt);
       stepArena(room, now);
       stepEvents(room, now);
@@ -1632,9 +1793,17 @@ io.on('connection', (socket) => {
   socket.on('startMatch', () => {
     const room = roomOf(socket);
     if (!room || room.inMatch || room.hostId !== socket.id) return;
-    if (room.players.size < 2) return;
+    if (room.players.size < 2 && !room.botsOn) return;
     if (room.autoTimer) { clearTimeout(room.autoTimer); room.autoTimer = null; }
     startMatch(room);
+  });
+
+  // Host toggle: fill empty slots with bots when the match starts.
+  socket.on('setBots', (on) => {
+    const room = roomOf(socket);
+    if (!room || room.inMatch || room.hostId !== socket.id) return;
+    room.botsOn = !!on;
+    emitRoom(room);
   });
 
   socket.on('leaveRoom', () => removePlayer(socket));
