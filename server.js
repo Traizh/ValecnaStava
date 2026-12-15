@@ -105,12 +105,13 @@ const UPGRADES = [
 ];
 const UPGRADE_IDS = UPGRADES.filter((u) => !u.legendary).map((u) => u.id);
 const LEGENDARY_IDS = UPGRADES.filter((u) => u.legendary).map((u) => u.id);
+const MAX_TIER = 3;               // every normal upgrade has three tiers (I, II, III)
 const STREAK_FOR_LEGENDARY = 3;
 const BONUS_CARD_CHANCE = 0.3;   // chance that a loser is shown 4 cards instead of 3 (still picks only one)
 
 /** Derive every gameplay number from the stack counts of a player's upgrades. */
 function computeStats(up) {
-  const n = (id) => up[id] || 0;
+  const n = (id) => Math.min(MAX_TIER, up[id] || 0);
   const shock = n('shockwave');
   const blink = n('blink');
   const leap = n('leap');
@@ -123,7 +124,7 @@ function computeStats(up) {
   const grapple = n('grapple');
   const frenzy = n('frenzy');
   const troll = n('trollblood');
-  return {
+  const st = {
     swordScale: 1 + 0.5 * n('goliath'),
     reach: BASE.reach * (1 + 0.5 * n('goliath')),
     speed: BASE.speed * (1 + 0.3 * n('zephyr') + 0.15 * fleet),
@@ -188,7 +189,95 @@ function computeStats(up) {
     secondWind: n('secondwind'),                     // death-saves per round
     exec: n('executioner'),
     execMul: 1 + 0.35 * n('executioner'),
+    // --- values that evolutions can modify ---
+    phoenixHeal: 0.15, phoenixDmg: 8, phoenixR: 4,
+    boltEvery: 4000,
+    evos: [],
   };
+  applyEvolutions(st, up);
+  return st;
+}
+
+/* ------------------------------------------------------------------ */
+/* Synergies / evolutions: owning BOTH upgrades of a pair unlocks a stronger combined effect.   */
+/* Four of them are wired to the legendary relics.                                              */
+/* ------------------------------------------------------------------ */
+const EVOLUTIONS = [
+  { id: 'dragondash',    name: 'Dragon Dash',      icon: '🔥', a: 'blink',      b: 'dragonblade', desc: 'Blink trails burn 2.5× hotter and ignite every foe who touches them.' },
+  { id: 'dragonbreath',  name: 'Dragonbreath',     icon: '🐲', a: 'shockwave',  b: 'dragonblade', desc: 'Shockwave slashes set foes ablaze, just like your sword.' },
+  { id: 'stormward',     name: 'Stormward',        icon: '⛈️', a: 'aegis',      b: 'stormcrown',  desc: 'When your ward blocks a hit, lightning strikes the attacker for 9 damage.' },
+  { id: 'rebirth',       name: 'Ashes Reborn',     icon: '🌅', a: 'secondwind', b: 'phoenix',     desc: 'Phoenix Wings heal 30% (not 15%) and their fire burst hits harder and wider.' },
+  { id: 'tempest',       name: 'Tempest Stride',   icon: '🌩️', a: 'fleet',      b: 'stormcrown',  desc: 'Storm Crown lightning strikes every 2.6s instead of every 4s.' },
+  { id: 'galerunner',    name: 'Gale Runner',      icon: '🌬️', a: 'zephyr',     b: 'fleet',       desc: '+12% extra movement speed and dash cooldown −15%.' },
+  { id: 'bastion',       name: 'Bastion',          icon: '🏰', a: 'juggernaut', b: 'ironstance',  desc: '+20% max health and a further 10% less damage taken.' },
+  { id: 'bloodletter',   name: 'Bloodletter',      icon: '🩸', a: 'vampiric',   b: 'executioner', desc: 'Lifesteal is doubled against foes below 40% health.' },
+  { id: 'spikedbulwark', name: 'Spiked Bulwark',   icon: '🦔', a: 'thorns',     b: 'anchor',      desc: 'Thorns reflect +25% more damage.' },
+  { id: 'bloodlust',     name: 'Bloodlust',        icon: '🩸', a: 'berserker',  b: 'frenzy',      desc: 'Rage stacks 3 higher and each stack is 25% stronger.' },
+  { id: 'headsman',      name: "Headsman's Verdict", icon: '⚰️', a: 'keenedge', b: 'executioner', desc: 'Critical hits deal ×2.75 instead of ×2.' },
+  { id: 'thunderclap',   name: 'Thunderclap',      icon: '📯', a: 'warhorn',    b: 'gust',        desc: 'War Horn blasts hit harder (+8 damage) and reach 25% farther.' },
+  { id: 'regentitan',    name: 'Regenerating Titan', icon: '🌿', a: 'trollblood', b: 'juggernaut', desc: 'Troll Blood heals 50% faster and starts 0.6s sooner.' },
+  { id: 'sweepinggale',  name: 'Sweeping Gale',    icon: '🍃', a: 'goliath',    b: 'gust',        desc: 'Gust Slash no longer costs sword damage, and your reach grows another 10%.' },
+];
+const EVO_BY_ID = Object.fromEntries(EVOLUTIONS.map((e) => [e.id, e]));
+
+function applyEvolutions(st, up) {
+  const has = (id) => (up[id] || 0) > 0;
+  for (const e of EVOLUTIONS) {
+    if (!has(e.a) || !has(e.b)) continue;
+    st.evos.push(e.id);
+    switch (e.id) {
+      case 'dragondash':    st.fireDps *= 2.5; st.evoDragonDash = true; break;
+      case 'dragonbreath':  st.evoDragonbreath = true; break;
+      case 'stormward':     st.evoStormward = true; break;
+      case 'rebirth':       st.phoenixHeal = 0.3; st.phoenixDmg = 14; st.phoenixR = 5.2; break;
+      case 'tempest':       st.boltEvery = 2600; break;
+      case 'galerunner':    st.speed *= 1.12; st.dashCd *= 0.85; break;
+      case 'bastion':       st.maxHp = Math.round(st.maxHp * 1.2); st.dmgTaken *= 0.9; break;
+      case 'bloodletter':   st.evoBloodletter = true; break;
+      case 'spikedbulwark': st.thorns = Math.min(0.9, st.thorns + 0.25); break;
+      case 'bloodlust':     st.frenzyMax += 3; st.frenzyPer *= 1.25; break;
+      case 'headsman':      st.critMul = 2.75; break;
+      case 'thunderclap':   st.hornDmg += 8; st.hornR *= 1.25; break;
+      case 'regentitan':    st.trollHps *= 1.5; st.trollDelay = Math.max(600, st.trollDelay - 600); break;
+      case 'sweepinggale':  st.damage /= Math.pow(0.85, Math.min(MAX_TIER, up.gust || 0)); st.reach *= 1.1; break;
+      default: break;
+    }
+  }
+}
+const newEvolutions = (before, after) => after.filter((id) => !before.includes(id));
+
+/* Human-readable effect of each upgrade at every tier (shown on the draft cards: "Tier II → III"). */
+const pc = (x) => `${Math.round(x * 100)}%`;
+const TIER_FX = {
+  goliath:    (s) => `Sword size & reach +${pc(s.swordScale - 1)}`,
+  zephyr:     (s) => `Speed +${pc(s.speed / BASE.speed - 1)}, dash cooldown ${s.dashCd.toFixed(2)}s`,
+  juggernaut: (s) => `Max health ${s.maxHp}, size +${pc(s.size - 1)}`,
+  vampiric:   (s) => `Lifesteal ${pc(s.lifesteal)}`,
+  berserker:  (s) => `Attack speed ×${(BASE.attackCd / s.attackCd).toFixed(0)}, damage +${pc(s.damage - 1)}`,
+  thorns:     (s) => `Reflect ${pc(s.thorns)} of melee damage`,
+  shockwave:  (s) => `Projectile ${Math.round(s.shockDmg)} dmg, range ${s.shockRange}`,
+  blink:      (s) => `Fire trail ${s.fireDps} dmg/s`,
+  anchor:     (s) => `Knockback taken −${pc(1 - s.kbIn)}`,
+  gust:       (s) => `Knockback dealt +${pc(s.kbOut - 1)}, sword damage −${pc(1 - s.damage)}`,
+  ironstance: (s) => `Knockback −${pc(1 - s.kbIn)}, damage taken −${pc(1 - s.dmgTaken)}`,
+  fleet:      (s) => `Speed +${pc(s.speed / BASE.speed - 1)}, turning +${pc(s.turnMul - 1)}`,
+  frostbite:  (s) => `Chill −${pc(s.frostSlow)} speed for ${s.frostDur.toFixed(1)}s`,
+  secondwind: (s) => `${s.secondWind} death-save${s.secondWind > 1 ? 's' : ''} per round`,
+  executioner:(s) => `+${pc(s.execMul - 1)} damage vs foes under 40% health`,
+  leap:       (s) => `Leap distance ${s.leapDist.toFixed(1)}`,
+  javelin:    (s) => `Javelin ${Math.round(s.javelinDmg)} damage`,
+  twinstride: (s) => `${s.dashCharges} stored dash charges`,
+  aegis:      (s) => `Ward recharge ${s.aegisCd.toFixed(1)}s`,
+  warhorn:    (s) => `Blast radius ${s.hornR.toFixed(1)}, knockback ${s.hornKb.toFixed(0)}`,
+  grapple:    (s) => `Hook range ${s.hookRange}, cooldown ${s.hookCd.toFixed(1)}s`,
+  keenedge:   (s) => `Critical chance ${pc(s.critChance)}`,
+  frenzy:     (s) => `+${pc(s.frenzyPer)} damage per rage stack (max ${s.frenzyMax})`,
+  trollblood: (s) => `Regenerate ${s.trollHps} HP/s after ${(s.trollDelay / 1000).toFixed(1)}s`,
+};
+for (const u of UPGRADES) {
+  if (u.legendary) continue;
+  const fx = TIER_FX[u.id];
+  u.tiers = fx ? [1, 2, 3].map((t) => fx(computeStats({ [u.id]: t }))) : [];
 }
 
 /* ------------------------------------------------------------------ */
@@ -954,9 +1043,10 @@ function checkRoundEnd(room) {
   endRound(room, alive[0] || null);
 }
 
-function pickOffers(count, avoid = []) {
-  let pool = UPGRADE_IDS.filter((id) => !avoid.includes(id));
-  if (pool.length < count) pool = UPGRADE_IDS.slice();
+function pickOffers(count, avoid = [], up = {}) {
+  const open = UPGRADE_IDS.filter((id) => (up[id] || 0) < MAX_TIER);       // tier III upgrades are maxed out
+  let pool = open.filter((id) => !avoid.includes(id));
+  if (pool.length < count) pool = open.length >= count ? open.slice() : UPGRADE_IDS.slice();
   for (let i = pool.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -1014,7 +1104,7 @@ function concludeRound(room, winnerId, scores) {
   // Self-balancing: the LOSERS choose an upgrade. The winner gets nothing, unless this completes a winning streak.
   const losers = [...room.players.values()].filter((p) => p !== winner);
   room.pending = new Set(losers.map((p) => p.id));
-  for (const l of losers) { l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3); l.rerolled = false; }   // rolled per player
+  for (const l of losers) { l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3, [], l.up); l.rerolled = false; }   // rolled per player
 
   let legend = null;
   if (winner && winner.streak >= STREAK_FOR_LEGENDARY) {
@@ -1054,8 +1144,10 @@ function concludeRound(room, winnerId, scores) {
 }
 
 function applyPick(room, p, upgradeId) {
-  p.up[upgradeId] = (p.up[upgradeId] || 0) + 1;
+  const evosBefore = p.stats.evos || [];
+  p.up[upgradeId] = Math.min(LEGENDARY_IDS.includes(upgradeId) ? 1 : MAX_TIER, (p.up[upgradeId] || 0) + 1);
   p.stats = computeStats(p.up);
+  for (const id of newEvolutions(evosBefore, p.stats.evos)) io.to(room.code).emit('evolution', { t: p.id, id });
   p.offers = null;
   room.pending.delete(p.id);
   io.to(p.id).emit('picked', { id: upgradeId });
@@ -1226,6 +1318,11 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (tgt.stats.aegis > 0 && kind !== 'thorns' && now >= tgt.wardReadyAt) {
     tgt.wardReadyAt = now + tgt.stats.aegisCd * 1000;
     io.to(room.code).emit('ward', { t: tgt.id, x: r2(tgt.x), z: r2(tgt.z) });
+    if (tgt.stats.evoStormward && atk && atk.id !== tgt.id && atk.alive) {          // Stormward: the ward answers with lightning
+      const ddx = atk.x - tgt.x, ddz = atk.z - tgt.z, dd = Math.hypot(ddx, ddz) || 1;
+      io.to(room.code).emit('bolt', { a: tgt.id, t: atk.id, x1: r2(tgt.x), z1: r2(tgt.z), x2: r2(atk.x), z2: r2(atk.z) });
+      applyDamage(room, tgt, atk, 9, ddx / dd, ddz / dd, 'bolt');
+    }
     return;
   }
   dmg *= tgt.stats.dmgTaken;   // Iron Stance
@@ -1245,7 +1342,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
 
   let heal = 0;
   if (atk && atk.alive && atk.stats.lifesteal > 0 && kind !== 'thorns') {
-    heal = dmg * atk.stats.lifesteal;
+    heal = dmg * atk.stats.lifesteal * (atk.stats.evoBloodletter && tgt.hp / tgt.stats.maxHp < 0.4 ? 2 : 1);   // Bloodletter
     atk.hp = Math.min(atk.stats.maxHp, atk.hp + heal);
   }
 
@@ -1269,7 +1366,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     if (frosty) { tgt.slowUntil = Date.now() + atk.stats.frostDur * 1000; tgt.slowK = 1 - atk.stats.frostSlow; }
   }
 
-  if (kind === 'melee' && atk && atk.id !== tgt.id && atk.stats.dragonblade) {
+  if ((kind === 'melee' || (kind === 'proj' && atk && atk.stats.evoDragonbreath)) && atk && atk.id !== tgt.id && atk.stats.dragonblade) {
     tgt.burnUntil = now + 3000;
     tgt.burnBy = atk.id;
   }
@@ -1603,6 +1700,8 @@ function stepFires(room, now, dt) {
     }
     if (best > 0) {
       p.burning = true;
+      const fo = room.players.get(owner);
+      if (fo && fo.stats.evoDragonDash) { p.burnUntil = now + 3000; p.burnBy = owner; }   // Dragon Dash: the trail ignites foes
       const dmg = best * dt * p.stats.dmgTaken;
       const dealt = Math.min(dmg, p.hp);
       p.hp = Math.max(0, p.hp - dmg);
@@ -1646,17 +1745,20 @@ function addBots(room) {
 function removeBots(room) {
   for (const [id, p] of [...room.players]) if (p.isBot) room.players.delete(id);
 }
-function botPickUpgrade(offers) {
+function botPickUpgrade(offers, up = {}) {
   const ok = offers.filter((id) => !BOT_BAN.has(id));
   const pool = ok.length ? ok : offers;
-  return pool[Math.floor(Math.random() * pool.length)];
+  // a card that completes an evolution is the best pick
+  const completes = pool.filter((id) => EVOLUTIONS.some((e) => (e.a === id && up[e.b] > 0 && !(up[e.a] > 0)) || (e.b === id && up[e.a] > 0 && !(up[e.b] > 0))));
+  const best = completes.length ? completes : pool;
+  return best[Math.floor(Math.random() * best.length)];
 }
 function botPicks(room) {
   for (const id of [...room.pending]) {
     const b = room.players.get(id);
     if (!b || !b.isBot || !b.offers) continue;
     schedule(room, 700 + Math.random() * 1500, () => {
-      if (room.phase === 'upgrade' && room.pending.has(id) && b.offers) { applyPick(room, b, botPickUpgrade(b.offers)); onPicked(room); }
+      if (room.phase === 'upgrade' && room.pending.has(id) && b.offers) { applyPick(room, b, botPickUpgrade(b.offers, b.up)); onPicked(room); }
     });
   }
 }
@@ -1816,7 +1918,7 @@ function stepLegends(room, now, dt) {
         if (t !== p && t.alive && d < bd) { best = t; bd = d; }
       }
       if (best) {                       // otherwise the charge stays ready until someone steps in range
-        p.boltAt = now + 4000;
+        p.boltAt = now + p.stats.boltEvery;
         io.to(room.code).emit('bolt', { a: p.id, t: best.id, x1: r2(p.x), z1: r2(p.z), x2: r2(best.x), z2: r2(best.z) });
         applyDamage(room, p, best, 7, (best.x - p.x) / (bd || 1), (best.z - p.z) / (bd || 1), 'bolt');
       }
@@ -1825,11 +1927,11 @@ function stepLegends(room, now, dt) {
     if (p.alive && p.stats.phoenix && !p.phoenixUsed && p.hp < p.stats.maxHp * 0.3) {
       p.phoenixUsed = true;
       p.burnUntil = 0;
-      p.hp = Math.min(p.stats.maxHp, p.hp + p.stats.maxHp * 0.15);
-      io.to(room.code).emit('phoenix', { t: p.id, x: r2(p.x), z: r2(p.z), r: 4 });
+      p.hp = Math.min(p.stats.maxHp, p.hp + p.stats.maxHp * p.stats.phoenixHeal);
+      io.to(room.code).emit('phoenix', { t: p.id, x: r2(p.x), z: r2(p.z), r: p.stats.phoenixR });
       for (const t of room.players.values()) {
         const dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz);
-        if (t !== p && t.alive && d < 4 + 0.55 * t.stats.size) applyDamage(room, p, t, 8, d ? dx / d : 1, d ? dz / d : 0, 'nova');
+        if (t !== p && t.alive && d < p.stats.phoenixR + 0.55 * t.stats.size) applyDamage(room, p, t, p.stats.phoenixDmg, d ? dx / d : 1, d ? dz / d : 0, 'nova');
       }
     }
   }
@@ -1886,6 +1988,8 @@ io.on('connection', (socket) => {
   socket.data.code = null;
   socket.emit('defs', {
     upgrades: UPGRADES,
+    evolutions: EVOLUTIONS,
+    maxTier: MAX_TIER,
     ARENA_R, WIN_SCORE,
     ARC_HALF: BASE.arcHalf,
     DASH_DIST: BASE.dashDist,
@@ -2032,7 +2136,7 @@ io.on('connection', (socket) => {
     const p = room.players.get(socket.id);
     if (!p || !room.pending.has(p.id) || !p.offers || p.rerolled) return reply({ ok: false });
     p.rerolled = true;
-    p.offers = pickOffers(p.offers.length, p.offers);
+    p.offers = pickOffers(p.offers.length, p.offers, p.up);
     socket.emit('offers', { offers: p.offers, bonus: p.offers.length > 3, rerolled: true, canReroll: false, timeout: UPGRADE_MS / 1000 });
     reply({ ok: true });
   });

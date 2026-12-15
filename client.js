@@ -18,6 +18,10 @@ const SLOWMO_SCALE = 0.25;    // time scale during the round finisher
 const C = { WIN_SCORE: 5, ARC_HALF: 1.1, DASH_DIST: 4.4 };
 let UPG = [];
 const UPG_BY = {};
+let EVOS = [];                 // synergy / evolution pairs (sent by the server)
+let MAX_TIER = 3;
+const ROMAN = ['', 'I', 'II', 'III', 'IV', 'V'];
+const evosOf = (id) => EVOS.filter((e) => e.a === id || e.b === id);
 
 const $ = (id) => document.getElementById(id);
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -128,6 +132,7 @@ const Sfx = (() => {
       noise({ dur: 0.45, f0: 5200, f1: 2600, type: 'highpass', q: 0.7, vol: 0.12 });
       tone({ f0: 90 + Math.random() * 60, f1: 190, dur: 0.12, type: 'sine', vol: 0.12, delay: Math.random() * 0.2 });
     },
+    synergyHint() { [880, 1320].forEach((f, i) => tone({ f0: f, dur: 0.14, type: 'sine', vol: 0.07, delay: i * 0.07 })); },
     legendary() {
       [392, 523, 659, 784, 1047, 1319].forEach((f, i) => tone({ f0: f, dur: 0.7, type: 'triangle', vol: 0.2, delay: i * 0.09 }));
       noise({ dur: 1.4, f0: 5000, f1: 2000, type: 'bandpass', q: 3, vol: 0.1, delay: 0.3 });
@@ -2411,6 +2416,8 @@ socket.on('connect', () => { S.me = socket.id; });
 socket.on('defs', (d) => {
   UPG = d.upgrades || [];
   UPG.forEach((u) => { UPG_BY[u.id] = u; });
+  EVOS = d.evolutions || [];
+  MAX_TIER = d.maxTier || 3;
   C.WIN_SCORE = d.WIN_SCORE; C.ARC_HALF = d.ARC_HALF; C.DASH_DIST = d.DASH_DIST;
   S.stats = S.stats || d.BASE_STATS;
   ensureArcGeo();
@@ -2542,11 +2549,60 @@ socket.on('offers', (d) => {
     const el = document.createElement('div');
     const bonus = d.bonus && i === d.offers.length - 1;   // the extra, fourth card
     el.className = d.legendary ? 'card legendary' : bonus ? 'card bonus' : 'card';
-    el.innerHTML = '<div class="ic"></div><div class="nm"></div><div class="ds"></div><div class="st"></div>';
+    el.innerHTML = '<div class="ic"></div><div class="nm"></div><div class="ds"></div><div class="tier"></div><div class="fx"></div><div class="syn"></div><div class="st"></div>';
     el.querySelector('.ic').textContent = u.icon;
     el.querySelector('.nm').textContent = u.name;
     el.querySelector('.ds').textContent = u.desc;
-    el.querySelector('.st').textContent = u.legendary ? 'LEGENDARY' : owned ? `OWNED ×${owned} → ×${owned + 1}` : 'NEW';
+    const next = Math.min(MAX_TIER, owned + 1);
+    // --- tiers: I / II / III pips and what the next level changes ("Knockback −60% → −84%")
+    if (!u.legendary && u.tiers && u.tiers.length) {
+      const tr = el.querySelector('.tier');
+      for (let t = 1; t <= MAX_TIER; t++) {
+        const pip = document.createElement('span');
+        pip.className = 'pip' + (t <= owned ? ' have' : t === next ? ' next' : '');
+        pip.textContent = ROMAN[t];
+        tr.appendChild(pip);
+      }
+      const fx = el.querySelector('.fx');
+      if (owned) {
+        const a = document.createElement('div'); a.className = 'from'; a.textContent = u.tiers[owned - 1];
+        const ar = document.createElement('div'); ar.className = 'arr'; ar.textContent = '▼';
+        const b = document.createElement('div'); b.className = 'to'; b.textContent = u.tiers[next - 1];
+        fx.append(a, ar, b);
+      } else {
+        const b = document.createElement('div'); b.className = 'to'; b.textContent = u.tiers[0];
+        fx.append(b);
+      }
+    }
+    // --- synergies: highlight cards that complete an evolution with what you already own
+    const syn = el.querySelector('.syn');
+    const mine = (S.room && S.room.players.find((q) => q.id === S.me)?.up) || {};
+    const lines = [];
+    evosOf(id).forEach((e) => {
+      const partner = e.a === id ? e.b : e.a, pu = UPG_BY[partner];
+      if (!pu) return;
+      const hasPartner = (mine[partner] || 0) > 0;
+      if (hasPartner && !owned) lines.push({ kind: 'complete', e, pu });
+      else if (hasPartner && owned) lines.push({ kind: 'active', e, pu });
+      else lines.push({ kind: 'hint', e, pu });
+    });
+    lines.sort((x, y) => ['complete', 'active', 'hint'].indexOf(x.kind) - ['complete', 'active', 'hint'].indexOf(y.kind));
+    if (lines.some((l) => l.kind === 'complete')) {
+      el.classList.add('synergy');
+      const rb = document.createElement('div'); rb.className = 'ribbon'; rb.textContent = '✨ EVOLUTION'; el.appendChild(rb);
+      Sfx.synergyHint && Sfx.synergyHint();
+    }
+    lines.slice(0, 2).forEach((l) => {
+      const row = document.createElement('div');
+      row.className = 'sl ' + l.kind;
+      row.textContent = l.kind === 'complete' ? `+ ${l.pu.icon} ${l.pu.name} → ${l.e.icon} ${l.e.name}`
+        : l.kind === 'active' ? `✔ ${l.e.icon} ${l.e.name} active`
+        : `Synergy: ${l.pu.icon} ${l.pu.name} → ${l.e.icon} ${l.e.name}`;
+      row.title = l.e.desc;
+      syn.appendChild(row);
+    });
+    if (lines.length) el.title = lines.map((l) => `${l.e.icon} ${l.e.name}: ${l.e.desc}`).join('\n');
+    el.querySelector('.st').textContent = u.legendary ? 'LEGENDARY' : owned >= MAX_TIER ? `TIER ${ROMAN[MAX_TIER]} · MAX` : owned ? `TIER ${ROMAN[owned]} → ${ROMAN[next]}` : 'NEW · TIER I';
     if (bonus) el.querySelector('.st').textContent = `🍀 BONUS · ${el.querySelector('.st').textContent}`;
     el.addEventListener('click', () => {
       if (S.picked) return;
@@ -2560,6 +2616,14 @@ socket.on('offers', (d) => {
     });
     wrap.appendChild(el);
   });
+});
+
+socket.on('evolution', (d) => {
+  const e = EVOS.find((x) => x.id === d.id);
+  if (!e) return;
+  const k = S.knights.get(d.t);
+  toast(`✨ ${d.t === S.me ? 'You' : (k ? k.name : 'A knight')} evolved: ${e.icon} ${e.name} — ${e.desc}`);
+  if (d.t === S.me) Sfx.legendary();
 });
 
 socket.on('matchOver', (d) => {
@@ -3064,7 +3128,13 @@ function renderHud() {
       const u = UPG_BY[id]; if (!u || !p.up[id]) return;
       const b = document.createElement('span'); b.className = u.legendary ? 'upg legend' : 'upg'; b.title = `${u.name} — ${u.desc}`;
       b.textContent = u.icon;
-      if (p.up[id] > 1) { const c = document.createElement('b'); c.textContent = `×${p.up[id]}`; b.appendChild(c); }
+      if (!u.legendary) { const c = document.createElement('b'); c.textContent = ROMAN[Math.min(MAX_TIER, p.up[id])]; b.appendChild(c); if (u.tiers && u.tiers[p.up[id] - 1]) b.title += `\nTier ${ROMAN[p.up[id]]}: ${u.tiers[Math.min(MAX_TIER, p.up[id]) - 1]}`; }
+      ug.appendChild(b);
+    });
+    ((p.stats && p.stats.evos) || []).forEach((eid) => {           // unlocked evolutions
+      const e = EVOS.find((x) => x.id === eid); if (!e) return;
+      const b = document.createElement('span'); b.className = 'upg evo'; b.title = `Evolution: ${e.name} — ${e.desc}`;
+      b.textContent = e.icon;
       ug.appendChild(b);
     });
     el.append(top, bar, ug);
