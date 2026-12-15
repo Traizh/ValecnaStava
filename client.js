@@ -196,6 +196,25 @@ const Sfx = (() => {
       tone({ f0: b * 2, f1: b * 3, dur: 0.2, type: 'square', vol: 0.05, delay: 0.04 });
     },
     dash() { noise({ dur: 0.26, f0: 350, f1: 1900, q: 0.6, vol: 0.3 }); },
+    // Shield Bash: a metallic clang with a heavy thud.
+    bash() {
+      tone({ f0: 150, f1: 55, dur: 0.25, type: 'sawtooth', vol: 0.3 });
+      tone({ f0: 1250, f1: 800, dur: 0.18, type: 'square', vol: 0.1 });
+      noise({ dur: 0.16, f0: 3000, f1: 500, type: 'bandpass', q: 2, vol: 0.4 });
+    },
+    // War Cry: a low rising roar.
+    cry() {
+      tone({ f0: 110, f1: 190, dur: 0.7, type: 'sawtooth', vol: 0.22 });
+      tone({ f0: 165, f1: 285, dur: 0.65, type: 'sawtooth', vol: 0.12, delay: 0.04 });
+      noise({ dur: 0.7, f0: 500, f1: 1200, q: 0.8, vol: 0.2 });
+    },
+    // Ground Slam: deep boom and a rumble of rubble.
+    slam() {
+      tone({ f0: 100, f1: 28, dur: 0.6, type: 'sine', vol: 0.5 });
+      noise({ dur: 0.5, f0: 700, f1: 60, type: 'lowpass', q: 0.8, vol: 0.6 });
+      for (let i = 0; i < 5; i++) noise({ dur: 0.1, f0: 1500 + Math.random() * 1500, f1: 300, q: 2, vol: 0.18, delay: 0.1 + i * 0.07 });
+    },
+    stun() { [0, 1, 2].forEach((i) => tone({ f0: 1400 - i * 200, f1: 900 - i * 100, dur: 0.1, type: 'triangle', vol: 0.12, delay: i * 0.08 })); },
     blink() {
       tone({ f0: 1100, f1: 160, dur: 0.32, type: 'sawtooth', vol: 0.12 });
       noise({ dur: 0.35, f0: 3000, f1: 400, type: 'highpass', q: 0.5, vol: 0.2 });
@@ -1626,6 +1645,41 @@ function buildKnight(color, look) {
   return k;
 }
 
+/* ---- status icons above the head (burning, chill, stun, war cry, ward, rage, regen, tar) ---- */
+function makeStatus() {
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 56;
+  const tex = new THREE.CanvasTexture(c);
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+  spr.scale.set(3.4, 0.74, 1);
+  spr.position.y = 4.05;
+  spr.renderOrder = 11;
+  spr.visible = false;
+  return { c, g: c.getContext('2d'), tex, spr, key: '' };
+}
+const STATUS_FONT = '26px "Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+function drawStatus(st, items) {
+  const { g, c, tex } = st;
+  g.clearRect(0, 0, c.width, c.height);
+  const cell = 46, total = items.length * cell;
+  let x = (c.width - total) / 2 + cell / 2;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  items.forEach((it) => {
+    g.fillStyle = 'rgba(10,6,4,0.82)';
+    g.beginPath(); g.arc(x, 28, 20, 0, TAU); g.fill();
+    g.lineWidth = 3; g.strokeStyle = it.c; g.stroke();
+    g.font = STATUS_FONT; g.fillStyle = '#fff';
+    g.fillText(it.e, x, 30);
+    if (it.n) {
+      g.font = '900 16px Cinzel, Georgia, serif';
+      g.lineWidth = 4; g.strokeStyle = '#000'; g.strokeText(String(it.n), x + 14, 44);
+      g.fillStyle = '#ffe27a'; g.fillText(String(it.n), x + 14, 44);
+    }
+    x += cell;
+  });
+  tex.needsUpdate = true;
+}
+
 function makeTag() {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 72;
@@ -1890,6 +1944,9 @@ class Knight {
     scene.add(this.group);
     this.tag = makeTag();
     this.group.add(this.tag.spr);
+    this.statusFx = makeStatus();
+    this.group.add(this.statusFx.spr);
+    this.sl = false; this.stun = false; this.cry = false;
 
     this.pos = new THREE.Vector3(p.spawn.x, 0, p.spawn.z);
     this.target = this.pos.clone();
@@ -2058,6 +2115,7 @@ class Knight {
     const g = this.group;
     this.fallT += dt;
     this.tag.spr.visible = false;
+    this.statusFx.spr.visible = false;
     g.position.x = this.pos.x; g.position.z = this.pos.z;
     g.rotation.y = this.rot;
     if (this.fallKind === 'abyss') {
@@ -2096,6 +2154,23 @@ class Knight {
       }
       if (this.fallT > 2.3) g.visible = false;
     }
+  }
+  /** Status icons above the head: only redraws when the set of statuses changes. */
+  updateStatus() {
+    const st = this.statusFx, items = [];
+    if (this.alive && !this.fallKind) {
+      if (this.stun) items.push({ e: '💫', c: '#ffe14a' });
+      if (this.burning) items.push({ e: '🔥', c: '#ff7a2a' });
+      if (this.sl) items.push({ e: '🧊', c: '#7fd8ff' });
+      if (this.cry) items.push({ e: '📣', c: '#ff5a3a' });
+      if (this.ward) items.push({ e: '💠', c: '#8fd8ff' });
+      if (this.rage > 0) items.push({ e: '😤', c: '#ff4a3a', n: this.rage });
+      if (this.regen) items.push({ e: '🌿', c: '#6fff8a' });
+      if (this.mired) items.push({ e: '🛢️', c: '#b0a090' });
+    }
+    const key = items.map((i) => i.e + (i.n || '')).join('|');
+    if (key !== st.key) { st.key = key; if (items.length) drawStatus(st, items); }
+    st.spr.visible = items.length > 0;
   }
   startSlash(cd) { this.slashT = 0; this.slashDur = clamp((cd || 0.5) * 0.7, 0.12, 0.26); }
   drawTag() {
@@ -2204,11 +2279,13 @@ class Knight {
     for (const id in this.legend) this.legend[id].tick(performance.now() * 0.001, dt);
     for (const id in this.perks) this.perks[id].tick(performance.now() * 0.001, dt);
     this.tag.spr.visible = this.alive;
+    this.updateStatus();
     if (this.dirty) this.drawTag();
   }
   dispose() {
     scene.remove(this.group);
     this.tag.tex.dispose();
+    this.statusFx.tex.dispose();
   }
 }
 
@@ -2405,7 +2482,7 @@ const S = {
   finisher: null,     // { x, z } camera focus during the finisher
   zoom: 1,            // camera distance multiplier (smoothed)
 };
-const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, dashCharges: 1, dashStamp: 0, lastDash: 0, javIn: 0, flight: 0, lastSend: 0, hookAt: 0, hookDur: 6000, pull: null };
+const L = { x: 0, z: 0, rot: 0, kx: 0, kz: 0, vx: 0, vz: 0, bx: 0, bz: 0, slide: 0, slowUntil: 0, slowK: 1, dashT: 0, leapT: 0, dx: 0, dz: 0, nextSlash: 0, dashCharges: 1, dashStamp: 0, lastDash: 0, javIn: 0, flight: 0, lastSend: 0, hookAt: 0, hookDur: 6000, pull: null, abAt: 0, abDur: 1000, stunUntil: 0 };
 const socket = io(window.SERVER_URL || undefined);
 // Know our own id as soon as we connect, so 'room' events that race ahead of the join ack are not dropped.
 socket.on('connect', () => { S.me = socket.id; });
@@ -2477,7 +2554,7 @@ socket.on('roundStart', (d) => {
       k.setStats(p.stats); k.hp = p.stats.maxHp; k.dirty = true;
       k.size = k.targetSize; k.swordScale = k.targetSword;
       k.snapTo(p.spawn.x, p.spawn.z, p.spawn.rot);
-      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.hookAt = 0; L.pull = null; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
+      if (p.id === S.me) { L.x = p.spawn.x; L.z = p.spawn.z; L.rot = p.spawn.rot; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.slowUntil = 0; L.slowK = 1; L.dashT = 0; L.leapT = 0; L.nextSlash = 0; L.hookAt = 0; L.abAt = 0; L.stunUntil = 0; L.pull = null; L.dashCharges = p.stats.dashCharges || 1; L.dashStamp = performance.now(); L.lastDash = 0; L.javIn = p.stats.javelin > 0 ? 3 : 0; }
     });
   }
   if (d.koth) { buildKoth(d.koth); announce(`ROUND ${d.round} — KING OF THE HILL`, 'Hold the crown circle alone to score · fallen knights respawn'); } else clearKoth();
@@ -2601,8 +2678,17 @@ socket.on('offers', (d) => {
       row.title = l.e.desc;
       syn.appendChild(row);
     });
+    if (u.active) {
+      el.classList.add('activeCard');
+      const cur = ((S.room && S.room.players.find((q) => q.id === S.me)) || {}).stats;
+      const eq = cur && cur.abId && UPG_BY[cur.abId];
+      const row = document.createElement('div'); row.className = 'sl active';
+      row.textContent = eq && eq.id !== id ? `⚡ Equips on pick — replaces ${eq.icon} ${eq.name} (you keep its tiers)` : '⚡ ACTIVE ability — press Q in battle';
+      syn.appendChild(row);
+    }
     if (lines.length) el.title = lines.map((l) => `${l.e.icon} ${l.e.name}: ${l.e.desc}`).join('\n');
     el.querySelector('.st').textContent = u.legendary ? 'LEGENDARY' : owned >= MAX_TIER ? `TIER ${ROMAN[MAX_TIER]} · MAX` : owned ? `TIER ${ROMAN[owned]} → ${ROMAN[next]}` : 'NEW · TIER I';
+    if (u.active) el.querySelector('.st').textContent = `⚡ Q · ${el.querySelector('.st').textContent}`;
     if (bonus) el.querySelector('.st').textContent = `🍀 BONUS · ${el.querySelector('.st').textContent}`;
     el.addEventListener('click', () => {
       if (S.picked) return;
@@ -2648,6 +2734,7 @@ socket.on('state', (m) => {
     k.setWard(!!s.w);
     k.phoenixReady = !!s.f;
     k.regen = !!s.rg;
+    k.sl = !!s.sl; k.stun = !!s.st; k.cry = !!s.cr;
     if ((s.fz || 0) > k.rage && k.perks.frenzy) { Sfx.rage(s.fz); burst(k.pos.x, 1.2, k.pos.z, 0xff3a1a, 10 + s.fz * 3, 4, 4, 0.5); }
     k.rage = s.fz || 0;
     if (s.i !== S.me) k.mired = !!s.m;
@@ -2906,13 +2993,55 @@ socket.on('projBlock', (d) => {
   Sfx.clink();
 });
 
+// Active abilities (Q): Shield Bash / War Cry / Ground Slam, plus the stun / slow they inflict.
+socket.on('ability', (d) => {
+  const k = S.knights.get(d.id), mine = d.id === S.me;
+  if (mine) { L.abAt = performance.now() + d.cd * 1000; L.abDur = d.cd * 1000; }
+  if (k) k.startSlash(0.3);
+  if (d.k === 'shieldbash') {
+    if (k && !mine) k.rot = d.rot;
+    addArc(d.x, d.z, d.rot, d.r, k ? k.slot : 0, 0.3);
+    addShockRing(d.x + Math.sin(d.rot) * 1.6, d.z + Math.cos(d.rot) * 1.6, 1.8, 0xcfe8ff);
+    burst(d.x + Math.sin(d.rot) * 1.8, 1.0, d.z + Math.cos(d.rot) * 1.8, 0xe6edf5, 22, 6, 3, 0.45, Math.sin(d.rot), Math.cos(d.rot));
+    Sfx.bash();
+    if (mine) { L.dx = Math.sin(d.rot); L.dz = Math.cos(d.rot); L.dashT = 0.09; S.shake = Math.max(S.shake, 0.6); }   // the lunge: we own our movement
+  } else if (d.k === 'warcry') {
+    addShockRing(d.x, d.z, d.r, 0xff6a3a);
+    addShockRing(d.x, d.z, d.r * 0.6, 0xffc060);
+    burst(d.x, 1.4, d.z, 0xff5a2a, 40, 7, 4, 0.8);
+    floatText(d.x, 3.2, d.z, 'WAR CRY!', 'crit');
+    Sfx.cry();
+    S.shake = Math.max(S.shake, mine ? 0.7 : 0.3);
+  } else if (d.k === 'groundslam') {
+    addShockRing(d.x, d.z, d.r, 0xffd27a);
+    addShockRing(d.x, d.z, d.r * 0.55, 0xb08a4a);
+    for (let i = 0; i < 32; i++) {
+      const a = (i / 32) * TAU, v = rand(3, 7);
+      emit(d.x + Math.sin(a) * 0.6, 0.2, d.z + Math.cos(a) * 0.6, Math.sin(a) * v, rand(1, 3.5), Math.cos(a) * v, i % 2 ? 0xb7a98a : 0x8a7a66, rand(0.5, 0.9), 9);
+    }
+    Sfx.slam();
+    S.shake = Math.max(S.shake, mine ? 1.4 : 0.8);
+  }
+});
+socket.on('stun', (d) => {
+  const k = S.knights.get(d.t);
+  if (d.t === S.me) { L.stunUntil = performance.now() + d.d * 1000; L.dashT = 0; L.leapT = 0; }
+  if (k) for (let i = 0; i < 8; i++) emit(k.pos.x + rand(-0.4, 0.4), 2.2, k.pos.z + rand(-0.4, 0.4), rand(-1.5, 1.5), rand(0.5, 2), rand(-1.5, 1.5), 0xffe14a, 0.5, 2);
+  Sfx.stun();
+});
+socket.on('slow', (d) => {
+  if (d.t !== S.me) return;
+  const nowT = performance.now(), cur = nowT < L.slowUntil ? L.slowK : 1;
+  L.slowK = Math.min(cur, 1 - d.k); L.slowUntil = Math.max(L.slowUntil, nowT + d.d * 1000);
+});
+
 socket.on('respawn', (d) => {
   const k = S.knights.get(d.id);
   if (!k) return;
   k.resetFall(); k.alive = true; k.fall = 0; k.burning = false; k.mired = false; k.setWard(false);
   k.hp = k.maxHp; k.dirty = true;
   k.snapTo(d.x, d.z, d.r);
-  if (d.id === S.me) { L.x = d.x; L.z = d.z; L.rot = d.r; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.dashT = 0; L.leapT = 0; L.pull = null; }
+  if (d.id === S.me) { L.x = d.x; L.z = d.z; L.rot = d.r; L.kx = L.kz = 0; L.vx = L.vz = L.bx = L.bz = 0; L.slide = 0; L.dashT = 0; L.leapT = 0; L.pull = null; L.stunUntil = 0; }
   burst(d.x, 0.6, d.z, 0xffe9a0, 26, 5, 5, 0.8);
   Sfx.beep(true);
 });
@@ -3128,6 +3257,7 @@ function renderHud() {
       const u = UPG_BY[id]; if (!u || !p.up[id]) return;
       const b = document.createElement('span'); b.className = u.legendary ? 'upg legend' : 'upg'; b.title = `${u.name} — ${u.desc}`;
       b.textContent = u.icon;
+      if (u.active) { b.classList.add(p.stats && p.stats.abId === id ? 'abEq' : 'abOff'); b.title += p.stats && p.stats.abId === id ? '\n(equipped — Q)' : '\n(not equipped)'; }
       if (!u.legendary) { const c = document.createElement('b'); c.textContent = ROMAN[Math.min(MAX_TIER, p.up[id])]; b.appendChild(c); if (u.tiers && u.tiers[p.up[id] - 1]) b.title += `\nTier ${ROMAN[p.up[id]]}: ${u.tiers[Math.min(MAX_TIER, p.up[id]) - 1]}`; }
       ug.appendChild(b);
     });
@@ -3437,6 +3567,7 @@ window.addEventListener('keydown', (e) => {
   S.keys[e.code] = true;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') tryDash(null);
   if (e.code === 'KeyE') tryHook();
+  if (e.code === 'KeyQ') tryAbility();
 });
 window.addEventListener('keyup', (e) => { S.keys[e.code] = false; });
 window.addEventListener('blur', () => { S.keys = {}; S.mouse.down = false; });
@@ -3482,7 +3613,7 @@ function moveVector() {
 function localKnight() { return S.knights.get(S.me); }
 function canAct() {
   const k = localKnight();
-  return S.mode === 'match' && S.phase === 'fight' && k && k.alive;
+  return S.mode === 'match' && S.phase === 'fight' && k && k.alive && performance.now() >= L.stunUntil;   // a stunned knight cannot act
 }
 
 function trySlash(fromMouse) {
@@ -3699,6 +3830,17 @@ socket.on('quakeBreak', (d) => {
   S.shake = Math.max(S.shake, 1.8);
 });
 
+function tryAbility() {
+  if (!canAct() || !S.stats || !S.stats.abId) return;
+  const now = performance.now();
+  if (now < L.abAt) return;
+  L.abAt = now + 300; L.abDur = 300;               // optimistic lock until the server answers
+  updateMouseWorld();
+  const a = S.mouseWorld ? mouseAngle() : L.rot;
+  L.rot = a;
+  socket.emit('ability', { r: a });
+}
+
 function tryHook() {
   if (!canAct() || !S.stats || !S.stats.grapple) return;
   const now = performance.now();
@@ -3876,7 +4018,8 @@ function updateLocal(dt, nowMs) {
     return;
   }
   const st = S.stats;
-  const mv = moveVector();
+  const stunned = nowMs < L.stunUntil;
+  const mv = stunned ? { x: 0, z: 0, len: 0 } : moveVector();
   updateMouseWorld();
 
   // facing: cursor if the mouse was moved recently, otherwise movement direction
@@ -3885,7 +4028,7 @@ function updateLocal(dt, nowMs) {
   else if (mv.len > 0) want = Math.atan2(mv.x, mv.z);
   if (want !== null) L.rot = lerpAngle(L.rot, want, 1 - Math.exp(-dt * 16 * (st.turnMul || 1)));   // Fleet Footwork turns faster
 
-  if (S.keys.Space || S.mouse.down) trySlash(S.mouse.down);
+  if (!stunned && (S.keys.Space || S.mouse.down)) trySlash(S.mouse.down);
 
   const slowK = nowMs < L.slowUntil ? L.slowK : 1;   // Frostbite Edge: chilled by an enemy hit
   let vx, vz, free = false;                          // free = steering allowed (not mid-dash / mid-leap)
@@ -4042,6 +4185,16 @@ function updateHudDynamic(nowMs) {
   $('dashLbl').textContent = (S.stats.leap > 0 ? 'LEAP' : 'DASH') + (max > 1 ? ` ×${Math.floor(L.dashCharges)}` : '');
   $('atkLbl').textContent = S.stats.javelin > 0 && L.javIn ? `SLASH · 🔱${L.javIn}` : 'SLASH';
   ca.style.width = `${a * 100}%`; ca.classList.toggle('cool', a < 1);
+  const ab = $('abBox');
+  if (ab) {
+    const has = !!S.stats.abId, u = has ? UPG_BY[S.stats.abId] : null;
+    ab.classList.toggle('hidden', !has); $('ctlAb').classList.toggle('hidden', !has);
+    if (has && u) {
+      $('abLbl').textContent = `${u.icon} ${u.name.toUpperCase()}`;
+      const ap = clamp(1 - (L.abAt - nowMs) / (L.abDur || 1000), 0, 1);
+      $('cdAb').style.width = `${ap * 100}%`; $('cdAb').classList.toggle('cool', ap < 1);
+    }
+  }
   const hb = $('hookBox');
   if (hb) {
     const has = S.stats.grapple > 0;

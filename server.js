@@ -98,20 +98,28 @@ const UPGRADES = [
   { id: 'keenedge',   name: 'Keen Edge',         icon: '🎯', desc: '25% chance for a critical hit that deals double damage (+15% chance per stack). The blade glints gold.' },
   { id: 'frenzy',     name: 'Blood Frenzy',      icon: '😤', desc: 'Every hit you land stacks +8% damage (up to 5 stacks, lasts 4s). A red aura grows with your rage.' },
   { id: 'trollblood', name: 'Troll Blood',       icon: '🌿', desc: 'After 2.5s without being hit you regenerate 6 health per second. Wreathed in green.' },
+  // --- ACTIVE abilities: one equipped at a time, fired with Q (picking another one equips it instead) ---
+  { id: 'shieldbash', active: true, name: 'Shield Bash',  icon: '🛡️', desc: 'Press Q: lunge forward and slam your shield into foes in front of you: damage, huge knockback and a short stun.' },
+  { id: 'warcry',     active: true, name: 'War Cry',      icon: '📣', desc: 'Press Q: roar. Foes nearby are slowed, and for a few seconds you deal more and take less damage.' },
+  { id: 'groundslam', active: true, name: 'Ground Slam',  icon: '🔨', desc: 'Press Q: smash the ground. Everything around you takes damage, is thrown back and slowed.' },
   // --- legendaries: never drafted by losers; the reward for winning several rounds in a row ---
   { id: 'dragonblade', legendary: true, name: 'Dragonfire Blade', icon: '🐉', desc: 'Sword hits set foes ablaze: 12 extra damage over 3s.' },
   { id: 'stormcrown',  legendary: true, name: 'Storm Crown',      icon: '👑', desc: 'Every 4s lightning strikes the nearest foe in range for 7 damage.' },
   { id: 'phoenix',     legendary: true, name: 'Phoenix Wings',    icon: '🪽', desc: 'Once per round below 30% health: a fire burst throws foes back and heals you 15%.' },
 ];
 const UPGRADE_IDS = UPGRADES.filter((u) => !u.legendary).map((u) => u.id);
+const ACTIVE_IDS = UPGRADES.filter((u) => u.active).map((u) => u.id);
 const LEGENDARY_IDS = UPGRADES.filter((u) => u.legendary).map((u) => u.id);
 const MAX_TIER = 3;               // every normal upgrade has three tiers (I, II, III)
 const STREAK_FOR_LEGENDARY = 3;
 const BONUS_CARD_CHANCE = 0.3;   // chance that a loser is shown 4 cards instead of 3 (still picks only one)
 
 /** Derive every gameplay number from the stack counts of a player's upgrades. */
-function computeStats(up) {
+function computeStats(up, active) {
   const n = (id) => Math.min(MAX_TIER, up[id] || 0);
+  // Only ONE active ability is equipped: the one last picked (or the first owned if none is recorded).
+  const act = active && (up[active] || 0) > 0 ? active : (ACTIVE_IDS.find((id) => (up[id] || 0) > 0) || null);
+  const ab = act ? n(act) : 0;
   const shock = n('shockwave');
   const blink = n('blink');
   const leap = n('leap');
@@ -178,6 +186,23 @@ function computeStats(up) {
     troll,
     trollHps: 6 * troll,                                       // regeneration per second
     trollDelay: Math.max(1200, 2500 - 300 * (troll - 1)),      // ms without being hit before it kicks in
+    // --- active ability (Q) ---
+    abId: act, abTier: ab,
+    abCd: act === 'shieldbash' ? 9 * Math.pow(0.9, ab - 1) : act === 'warcry' ? 14 - (ab - 1) : act === 'groundslam' ? 12 - (ab - 1) : 0,
+    bashDmg: act === 'shieldbash' ? 10 + 4 * (ab - 1) : 0,
+    bashKb: act === 'shieldbash' ? 16 + 3 * (ab - 1) : 0,
+    bashStun: act === 'shieldbash' ? 0.45 + 0.15 * (ab - 1) : 0,
+    bashReach: 3.4,
+    cryDur: act === 'warcry' ? 4 + (ab - 1) : 0,
+    cryDmg: act === 'warcry' ? 0.25 + 0.1 * (ab - 1) : 0,
+    cryDef: 0.8,                                        // incoming damage multiplier while roaring
+    crySlowR: act === 'warcry' ? 5.5 + 0.75 * (ab - 1) : 0,
+    crySlow: 0.35, crySlowDur: 2,
+    slamR: act === 'groundslam' ? 3.4 + 0.5 * (ab - 1) : 0,
+    slamDmg: act === 'groundslam' ? 12 + 4 * (ab - 1) : 0,
+    slamKb: act === 'groundslam' ? 15 : 0,
+    slamSlow: 0.4, slamSlowDur: 1.5,
+    slamFire: 0,
     // --- legendaries (never stack) ---
     dragonblade: n('dragonblade') ? 1 : 0,
     stormcrown: n('stormcrown') ? 1 : 0,
@@ -216,6 +241,12 @@ const EVOLUTIONS = [
   { id: 'headsman',      name: "Headsman's Verdict", icon: '⚰️', a: 'keenedge', b: 'executioner', desc: 'Critical hits deal ×2.75 instead of ×2.' },
   { id: 'thunderclap',   name: 'Thunderclap',      icon: '📯', a: 'warhorn',    b: 'gust',        desc: 'War Horn blasts hit harder (+8 damage) and reach 25% farther.' },
   { id: 'regentitan',    name: 'Regenerating Titan', icon: '🌿', a: 'trollblood', b: 'juggernaut', desc: 'Troll Blood heals 50% faster and starts 0.6s sooner.' },
+  { id: 'rambulwark',    name: 'Ramming Bulwark',  icon: '🐗', a: 'shieldbash', b: 'juggernaut', desc: 'Shield Bash hits 60% harder and stuns 0.3s longer.' },
+  { id: 'aegisbash',     name: 'Bulwark Bash',     icon: '💥', a: 'shieldbash', b: 'aegis',      desc: 'Shield Bash instantly recharges your Aegis ward.' },
+  { id: 'rallyhorn',     name: 'Rallying Horn',    icon: '🎺', a: 'warcry',     b: 'warhorn',    desc: 'War Cry also blasts every nearby foe away, like a War Horn.' },
+  { id: 'bloodcry',      name: 'Bloodcry',         icon: '🩸', a: 'warcry',     b: 'berserker',  desc: 'War Cry cooldown −35% and its damage bonus is +15% higher.' },
+  { id: 'seismicgale',   name: 'Seismic Gale',     icon: '🌋', a: 'groundslam', b: 'gust',       desc: 'Ground Slam radius +30% and knockback ×1.5.' },
+  { id: 'magmaslam',     name: 'Magma Slam',       icon: '🌶️', a: 'groundslam', b: 'blink',      desc: 'Ground Slam leaves a ring of fire around you.' },
   { id: 'sweepinggale',  name: 'Sweeping Gale',    icon: '🍃', a: 'goliath',    b: 'gust',        desc: 'Gust Slash no longer costs sword damage, and your reach grows another 10%.' },
 ];
 const EVO_BY_ID = Object.fromEntries(EVOLUTIONS.map((e) => [e.id, e]));
@@ -239,6 +270,12 @@ function applyEvolutions(st, up) {
       case 'headsman':      st.critMul = 2.75; break;
       case 'thunderclap':   st.hornDmg += 8; st.hornR *= 1.25; break;
       case 'regentitan':    st.trollHps *= 1.5; st.trollDelay = Math.max(600, st.trollDelay - 600); break;
+      case 'rambulwark':    if (st.abId === 'shieldbash') { st.bashDmg *= 1.6; st.bashStun += 0.3; } break;
+      case 'aegisbash':     if (st.abId === 'shieldbash') st.evoAegisBash = true; break;
+      case 'rallyhorn':     if (st.abId === 'warcry') st.evoRally = true; break;
+      case 'bloodcry':      if (st.abId === 'warcry') { st.abCd *= 0.65; st.cryDmg += 0.15; } break;
+      case 'seismicgale':   if (st.abId === 'groundslam') { st.slamR *= 1.3; st.slamKb *= 1.5; } break;
+      case 'magmaslam':     if (st.abId === 'groundslam') st.slamFire = 12; break;
       case 'sweepinggale':  st.damage /= Math.pow(0.85, Math.min(MAX_TIER, up.gust || 0)); st.reach *= 1.1; break;
       default: break;
     }
@@ -270,6 +307,9 @@ const TIER_FX = {
   aegis:      (s) => `Ward recharge ${s.aegisCd.toFixed(1)}s`,
   warhorn:    (s) => `Blast radius ${s.hornR.toFixed(1)}, knockback ${s.hornKb.toFixed(0)}`,
   grapple:    (s) => `Hook range ${s.hookRange}, cooldown ${s.hookCd.toFixed(1)}s`,
+  shieldbash: (s) => `Bash ${Math.round(s.bashDmg)} dmg, stun ${s.bashStun.toFixed(2)}s, cooldown ${s.abCd.toFixed(1)}s`,
+  warcry:     (s) => `+${pc(s.cryDmg)} dmg & −20% taken for ${s.cryDur}s, cooldown ${s.abCd.toFixed(0)}s`,
+  groundslam: (s) => `Slam ${Math.round(s.slamDmg)} dmg, radius ${s.slamR.toFixed(1)}, cooldown ${s.abCd.toFixed(0)}s`,
   keenedge:   (s) => `Critical chance ${pc(s.critChance)}`,
   frenzy:     (s) => `+${pc(s.frenzyPer)} damage per rage stack (max ${s.frenzyMax})`,
   trollblood: (s) => `Regenerate ${s.trollHps} HP/s after ${(s.trollDelay / 1000).toFixed(1)}s`,
@@ -277,7 +317,7 @@ const TIER_FX = {
 for (const u of UPGRADES) {
   if (u.legendary) continue;
   const fx = TIER_FX[u.id];
-  u.tiers = fx ? [1, 2, 3].map((t) => fx(computeStats({ [u.id]: t }))) : [];
+  u.tiers = fx ? [1, 2, 3].map((t) => fx(computeStats({ [u.id]: t }, u.id))) : [];
 }
 
 /* ------------------------------------------------------------------ */
@@ -758,6 +798,8 @@ function makePlayer(id, name, slot) {
     rejects: 0,
     offers: null,
     hookAt: 0,                        // Grappling Hook ready time
+    active: null,                     // equipped active ability id (Q)
+    abilityAt: 0, stunUntil: 0, cryUntil: 0, cryMul: 1, cryDef: 1,
     rerolled: false,                  // the free reroll of the current upgrade pick
     mstats: newMatchStats(),
     airUntil: 0,
@@ -886,7 +928,8 @@ function startMatch(room) {
     p.score = 0;
     p.streak = 0;
     p.up = {};
-    p.stats = computeStats(p.up);
+    p.active = null;
+    p.stats = computeStats(p.up, p.active);
     p.mstats = newMatchStats();
   }
   startRound(room);
@@ -913,7 +956,7 @@ function startRound(room) {
 
   const now = Date.now();
   for (const p of room.players.values()) {
-    p.stats = computeStats(p.up);
+    p.stats = computeStats(p.up, p.active);
     const pt = spawnPts[spawnIdx++ % spawnPts.length];
     const sp = { x: r2(pt.x), z: r2(pt.z), rot: r2(Math.atan2(-pt.x, -pt.z)) };
     p.spawn = sp;
@@ -925,6 +968,7 @@ function startRound(room) {
     p.lastSlash = 0;
     p.lastDash = 0;
     p.hookAt = 0;
+    p.abilityAt = 0; p.stunUntil = 0; p.cryUntil = 0;
     p.ignoreUntil = now + 300;
     p.airUntil = 0;
     p.lastAttacker = null;
@@ -1005,7 +1049,7 @@ function stepKoth(room, now, dt) {
     if (!sp || hazardAt(room.map, sp.x, sp.z)) sp = room.map.spawns.find((q) => !hazardAt(room.map, q.x, q.z)) || { x: k.x, z: k.z };
     p.x = sp.x; p.z = sp.z; p.rot = Math.atan2(k.x - sp.x, k.z - sp.z);
     p.hp = p.stats.maxHp; p.alive = true; p.burning = false; p.burnUntil = 0; p.burnBy = null;
-    p.ignoreUntil = now + 400; p.airUntil = 0; p.forced = null; p.kbx = p.kbz = 0; p.slowUntil = 0; p.mired = false;
+    p.ignoreUntil = now + 400; p.airUntil = 0; p.forced = null; p.kbx = p.kbz = 0; p.slowUntil = 0; p.mired = false; p.stunUntil = 0; p.cryUntil = 0;
     p.winds = 0; p.rage = 0; p.rageUntil = 0;
     p.dashCharges = p.stats.dashCharges; p.dashStamp = now;
     io.to(room.code).emit('respawn', { id: p.id, x: r2(p.x), z: r2(p.z), r: r2(p.rot) });
@@ -1146,7 +1190,8 @@ function concludeRound(room, winnerId, scores) {
 function applyPick(room, p, upgradeId) {
   const evosBefore = p.stats.evos || [];
   p.up[upgradeId] = Math.min(LEGENDARY_IDS.includes(upgradeId) ? 1 : MAX_TIER, (p.up[upgradeId] || 0) + 1);
-  p.stats = computeStats(p.up);
+  if (ACTIVE_IDS.includes(upgradeId)) p.active = upgradeId;      // picking an active ability equips it
+  p.stats = computeStats(p.up, p.active);
   for (const id of newEvolutions(evosBefore, p.stats.evos)) io.to(room.code).emit('evolution', { t: p.id, id });
   p.offers = null;
   room.pending.delete(p.id);
@@ -1265,7 +1310,8 @@ function backToLobby(room, message) {
     p.score = 0;
     p.streak = 0;
     p.up = {};
-    p.stats = computeStats(p.up);
+    p.active = null;
+    p.stats = computeStats(p.up, p.active);
     p.mstats = newMatchStats();
     p.airUntil = 0;
     p.hp = p.stats.maxHp;
@@ -1308,6 +1354,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   if (atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.exec > 0 && tgt.hp / tgt.stats.maxHp < 0.4) dmg *= atk.stats.execMul;
   // Guardian's Aegis: swallow one direct hit completely (no damage, knockback or chill).
   const now = Date.now();
+  if (atk && atk.id !== tgt.id && kind !== 'thorns' && now < atk.cryUntil) dmg *= atk.cryMul;      // War Cry: hit harder
   const direct = !!(atk && atk.id !== tgt.id && (kind === 'melee' || kind === 'proj'));
   let crit = false;
   if (direct && atk.stats.frenzy > 0) {
@@ -1326,6 +1373,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     return;
   }
   dmg *= tgt.stats.dmgTaken;   // Iron Stance
+  if (now < tgt.cryUntil) dmg *= tgt.cryDef;   // War Cry: take less
   tgt.hitAt = now;
   if (direct && atk.stats.frenzy > 0) { atk.rage = Math.min(atk.stats.frenzyMax, atk.rage + 1); atk.rageUntil = now + 4000; }
   const dealt = Math.min(dmg, tgt.hp);
@@ -1347,7 +1395,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
 
   // Knockback: big knights resist it, Heavy Anchor cuts it (x0.4 per stack), Gust Slash multiplies it (+100% per stack).
-  let kb = (kind === 'hook' ? 0 : kind === 'arrow' ? 5 : kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : kind === 'bolt' ? 4 : kind === 'nova' ? 14 : BASE.knock) / tgt.stats.size;
+  let kb = (kind === 'hook' ? 0 : kind === 'bash' ? atk.stats.bashKb : kind === 'slam' ? atk.stats.slamKb : kind === 'arrow' ? 5 : kind === 'proj' ? 6 : kind === 'horn' ? atk.stats.hornKb : kind === 'bolt' ? 4 : kind === 'nova' ? 14 : BASE.knock) / tgt.stats.size;
   kb *= tgt.stats.kbIn;
   if (atk) kb *= atk.stats.kbOut;
   const frosty = !!(atk && atk.id !== tgt.id && kind !== 'thorns' && atk.stats.frost > 0);
@@ -1361,9 +1409,9 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     sp: frosty ? r2(atk.stats.frostSlow) : 0, sd: frosty ? r2(atk.stats.frostDur) : 0,
   });
 
-  if (tgt.isBot) {                                       // bots have no client to apply the knockback / chill for them
+  if (frosty) { const on = now < (tgt.slowUntil || 0); tgt.slowK = on ? Math.min(tgt.slowK || 1, 1 - atk.stats.frostSlow) : 1 - atk.stats.frostSlow; tgt.slowUntil = Math.max(tgt.slowUntil || 0, now + atk.stats.frostDur * 1000); }   // tracked for everyone: bots use it, the status icon shows it
+  if (tgt.isBot) {                                       // bots have no client to apply the knockback for them
     tgt.kbx = (tgt.kbx || 0) + dx * kb; tgt.kbz = (tgt.kbz || 0) + dz * kb;
-    if (frosty) { tgt.slowUntil = Date.now() + atk.stats.frostDur * 1000; tgt.slowK = 1 - atk.stats.frostSlow; }
   }
 
   if ((kind === 'melee' || (kind === 'proj' && atk && atk.stats.evoDragonbreath)) && atk && atk.id !== tgt.id && atk.stats.dragonblade) {
@@ -1399,7 +1447,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
 
 function doSlash(room, p, rot) {
   const now = Date.now();
-  if (room.phase !== 'fight' || !p.alive) return;
+  if (room.phase !== 'fight' || !p.alive || now < p.stunUntil) return;
   const s = p.stats;
   if (now - p.lastSlash < s.attackCd * 1000 * 0.8) return; // cooldown validation (with latency slack)
   p.lastSlash = now;
@@ -1461,9 +1509,75 @@ function warHorn(room, p, x, z) {
   }
 }
 
+/** Control effects used by the active abilities. */
+function stunKnight(room, t, sec) {
+  t.stunUntil = Date.now() + sec * 1000;
+  io.to(room.code).emit('stun', { t: t.id, d: r2(sec) });
+}
+function slowKnight(room, t, k, sec) {
+  const now = Date.now();
+  const on = now < (t.slowUntil || 0);
+  t.slowK = on ? Math.min(t.slowK || 1, 1 - k) : 1 - k;
+  t.slowUntil = Math.max(t.slowUntil || 0, now + sec * 1000);
+  io.to(room.code).emit('slow', { t: t.id, k: r2(k), d: r2(sec) });
+}
+const wardUp = (t, now) => t.stats.aegis > 0 && now >= t.wardReadyAt;
+
+/** Q: the equipped active ability (Shield Bash / War Cry / Ground Slam). */
+function doAbility(room, p, rot) {
+  const now = Date.now(), s = p.stats;
+  if (room.phase !== 'fight' || !p.alive || !s.abId || now < p.abilityAt || now < p.stunUntil) return;
+  if (!isNum(rot)) rot = p.rot;
+  p.abilityAt = now + s.abCd * 1000;
+  p.rot = rot;
+  const fx = Math.sin(rot), fz = Math.cos(rot);
+  const base = { id: p.id, k: s.abId, x: r2(p.x), z: r2(p.z), rot: r2(rot), cd: r2(s.abCd) };
+  if (s.abId === 'shieldbash') {
+    io.to(room.code).emit('ability', Object.assign(base, { r: s.bashReach }));
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive || now < t.airUntil) continue;
+      const dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz);
+      if (d > s.bashReach + 0.55 * t.stats.size) continue;
+      let ux = fx, uz = fz;
+      if (d > 0.001) { ux = dx / d; uz = dz / d; if (Math.acos(clamp(ux * fx + uz * fz, -1, 1)) > 0.85) continue; }
+      const warded = wardUp(t, now);
+      applyDamage(room, p, t, s.bashDmg, ux, uz, 'bash');
+      if (t.alive && !warded) stunKnight(room, t, s.bashStun);
+    }
+    if (s.evoAegisBash) p.wardReadyAt = 0;
+  } else if (s.abId === 'warcry') {
+    p.cryUntil = now + s.cryDur * 1000;
+    p.cryMul = 1 + s.cryDmg; p.cryDef = s.cryDef;
+    io.to(room.code).emit('ability', Object.assign(base, { r: s.crySlowR, dur: s.cryDur }));
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive) continue;
+      if (Math.hypot(t.x - p.x, t.z - p.z) <= s.crySlowR + 0.55 * t.stats.size) slowKnight(room, t, s.crySlow, s.crySlowDur);
+    }
+    if (s.evoRally) warHorn(room, p, p.x, p.z);
+  } else if (s.abId === 'groundslam') {
+    io.to(room.code).emit('ability', Object.assign(base, { r: s.slamR }));
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive || now < t.airUntil) continue;
+      const dx = t.x - p.x, dz = t.z - p.z, d = Math.hypot(dx, dz);
+      if (d > s.slamR + 0.55 * t.stats.size) continue;
+      const ux = d > 0.001 ? dx / d : fx, uz = d > 0.001 ? dz / d : fz;
+      const warded = wardUp(t, now);
+      applyDamage(room, p, t, s.slamDmg, ux, uz, 'slam');
+      if (t.alive && !warded) slowKnight(room, t, s.slamSlow, s.slamSlowDur);
+    }
+    if (s.slamFire > 0) {                                // Magma Slam: a ring of fire
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * TAU + rot;
+        room.fires.push({ id: room.nextId++, owner: p.id, x: p.x + Math.sin(a) * s.slamR * 0.75, z: p.z + Math.cos(a) * s.slamR * 0.75, r: 1.0, dps: s.slamFire, expire: now + 3200 });
+      }
+    }
+  }
+  checkRoundEnd(room);
+}
+
 function doDash(room, p, rot) {
   const now = Date.now();
-  if (room.phase !== 'fight' || !p.alive) return;
+  if (room.phase !== 'fight' || !p.alive || now < p.stunUntil) return;
   const s = p.stats;
   if (now < p.airUntil - 250) return;        // no second dash while still mid-leap
   if (now - p.lastDash < 100) return;
@@ -1637,7 +1751,7 @@ function stepEvents(room, now) {
 /** Grappling Hook: yank the foe in the aimed direction straight to the thrower. Anything between them is crossed, lava included. */
 function doHook(room, p, rot) {
   const now = Date.now(), s = p.stats;
-  if (room.phase !== 'fight' || !p.alive || !s.grapple || now < p.hookAt) return;
+  if (room.phase !== 'fight' || !p.alive || !s.grapple || now < p.hookAt || now < p.stunUntil) return;
   p.rot = rot;
   const fx = Math.sin(rot), fz = Math.cos(rot);
   let best = null, bd = Infinity;
@@ -1789,6 +1903,7 @@ function stepBots(room, now, dt) {
   if (!map) return;
   for (const p of room.players.values()) {
     if (!p.isBot || !p.alive) continue;
+    if (now < p.stunUntil) continue;                          // stunned bots stand helpless
     const ai = p.ai, s = p.stats;
     const airborne = now < p.airUntil;
     let foe = null, fd = Infinity;
@@ -1857,6 +1972,7 @@ function stepBots(room, now, dt) {
       p.rot = ang;
       if (fd < reach + 0.3 && now >= ai.reactAt && now - p.lastSlash >= s.attackCd * 1000 * (1.05 + Math.random() * 0.4)) {
         doSlash(room, p, ang);
+        if (s.abId && now >= p.abilityAt && fd < (s.abId === 'warcry' ? 5 : s.abId === 'groundslam' ? s.slamR : s.bashReach) - 0.2) doAbility(room, p, ang);
         ai.retreatUntil = now + 250 + Math.random() * 250;
         ai.reactAt = now + 150 + Math.random() * 200;
       } else if (fd >= reach + 0.3) ai.reactAt = now + 220 + Math.random() * 200;               // reaction time after closing in
@@ -1968,6 +2084,9 @@ setInterval(() => {
         j: p.stats.javelin > 0 ? JAVELIN_EVERY - p.swings : 0,   // swings left until the next javelin
         fz: p.alive && p.stats.frenzy > 0 && now <= p.rageUntil ? p.rage : 0,   // Blood Frenzy stacks
         rg: p.regen ? 1 : 0,                                                    // Troll Blood regenerating
+        sl: p.alive && now < (p.slowUntil || 0) ? 1 : 0,                        // chilled / slowed
+        st: p.alive && now < p.stunUntil ? 1 : 0,                               // stunned
+        cr: p.alive && now < p.cryUntil ? 1 : 0,                                // War Cry active
       })),
       pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)), t: p.javelin ? 1 : 0 })),
       kh: room.koth ? {
@@ -2069,7 +2188,7 @@ io.on('connection', (socket) => {
     const p = room.players.get(socket.id);
     if (!p || !p.alive) return;
     const now = Date.now();
-    if (now < p.ignoreUntil) return;
+    if (now < p.ignoreUntil || now < p.stunUntil) return;
     if (!isNum(d.x) || !isNum(d.z) || !isNum(d.r)) return;
 
     let x = d.x, z = d.z;
@@ -2108,6 +2227,13 @@ io.on('connection', (socket) => {
     if (!room || !d || !isNum(d.r)) return;
     const p = room.players.get(socket.id);
     if (p) doHook(room, p, d.r);
+  });
+
+  socket.on('ability', (d) => {
+    const room = roomOf(socket);
+    if (!room) return;
+    const p = room.players.get(socket.id);
+    if (p) doAbility(room, p, d && isNum(d.r) ? d.r : p.rot);
   });
 
   socket.on('dash', (d) => {

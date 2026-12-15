@@ -196,6 +196,10 @@
   @keyframes legendGlow { from { box-shadow: 0 0 14px rgba(255,190,50,.45); } to { box-shadow: 0 0 46px rgba(255,200,60,.95), inset 0 0 24px rgba(255,200,60,.25); } }
   .upg.legend { border-color: #ffcf4a; background: rgba(255,190,50,.28); box-shadow: 0 0 8px rgba(255,200,60,.8); }
   .streak { margin-left: 6px; font-size: 11px; color: #ffb04a; }
+  .card.activeCard { border-color: #7fd8ff; box-shadow: 0 0 26px rgba(127,216,255,.35); }
+  .card.activeCard .st { color: #9fe4ff; }
+  .upg.abEq { border-color: #7fd8ff; background: rgba(127,216,255,.22); box-shadow: 0 0 8px rgba(127,216,255,.6); }
+  .upg.abOff { opacity: .4; }
   .card.bonus { border-color: #5fd6a0; box-shadow: 0 0 26px rgba(95,214,160,.5); }
   .card.bonus .st { color: #8ff0c4; }
   /* four cards can wrap onto a second row on small screens, so let the picker scroll */
@@ -353,9 +357,10 @@
   <div id="hudBottom">
     <div class="cd"><div class="lbl"><span id="atkLbl">SLASH</span><span>SPACE / LMB</span></div><div class="bar"><i id="cdAttack"></i></div></div>
     <div class="cd"><div class="lbl"><span id="dashLbl">DASH</span><span>SHIFT / RMB</span></div><div class="bar"><i id="cdDash"></i></div></div>
+    <div class="cd hidden" id="abBox"><div class="lbl"><span id="abLbl">ABILITY</span><span>Q</span></div><div class="bar"><i id="cdAb"></i></div></div>
     <div class="cd hidden" id="hookBox"><div class="lbl"><span>🪝 HOOK</span><span>E</span></div><div class="bar"><i id="cdHook"></i></div></div>
   </div>
-  <div id="controls"><b>WASD / Arrows</b> move &nbsp;·&nbsp; <b>Space / Left Click</b> slash &nbsp;·&nbsp; <b>Shift / Right Click</b> dash &nbsp;·&nbsp; <b>M</b> mute<span id="ctlHook" class="hidden"> &nbsp;·&nbsp; <b>E</b> grappling hook</span></div>
+  <div id="controls"><b>WASD / Arrows</b> move &nbsp;·&nbsp; <b>Space / Left Click</b> slash &nbsp;·&nbsp; <b>Shift / Right Click</b> dash &nbsp;·&nbsp; <b>M</b> mute<span id="ctlAb" class="hidden"> &nbsp;·&nbsp; <b>Q</b> ability</span><span id="ctlHook" class="hidden"> &nbsp;·&nbsp; <b>E</b> grappling hook</span></div>
 </div>
 
 <div id="slowmo"></div>
