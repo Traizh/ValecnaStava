@@ -54,6 +54,9 @@ const COUNTDOWN_MS = 3000;
 const UPGRADE_MS = 15000;
 const MATCH_OVER_MS = 60000;   // MVP screen waits for everyone to click "Return to Lobby" (or this timeout)
 const REPLAY_MS = 3300;        // kill-cam replay after the slow-mo finisher (the clients play it back from their own recording)
+const FREE_REROLLS = 1;         // free reroll(s) granted with every upgrade pick
+const REROLL_BANK_MAX = 5;      // round wins bank extra rerolls, up to this many
+const rerollInfo = (p) => ({ free: p.freeRerolls, bank: p.rerollBank });
 const FINISHER_MS = 600;       // slow-mo finisher length before the upgrade screen appears
 
 const BASE = {
@@ -115,6 +118,23 @@ const STREAK_FOR_LEGENDARY = 3;
 const BONUS_CARD_CHANCE = 0.3;   // chance that a loser is shown 4 cards instead of 3 (still picks only one)
 
 /** Derive every gameplay number from the stack counts of a player's upgrades. */
+/* Round mutators: from round 2 on, roughly every third round bends the rules for everybody. */
+const MUTATOR_CHANCE = 0.35;
+const MUTATORS = [
+  { id: 'glass', icon: '💎', name: 'Glass Cannon', desc: 'Everyone hits twice as hard — and has half the health.',
+    apply(s) { s.damage *= 2; s.shockDmg *= 2; s.javelinDmg *= 2; s.hornDmg *= 2; s.maxHp = Math.round(s.maxHp * 0.5); } },
+  { id: 'rubber', icon: '🏀', name: 'Rubber Knights', desc: 'Knockback is more than doubled. Mind the edge!',
+    apply(s) { s.kbIn *= 2.4; } },
+  { id: 'giants', icon: '🗿', name: "Giants' Day", desc: 'Everyone is huge: longer reach and heavier blows, but slower.',
+    apply(s) { s.size *= 1.35; s.reach *= 1.3; s.swordScale *= 1.3; s.speed *= 0.88; s.damage *= 1.2; } },
+  { id: 'rush', icon: '⚡', name: 'Rush Hour', desc: 'Everyone moves, swings and dashes much faster.',
+    apply(s) { s.speed *= 1.3; s.attackCd *= 0.7; s.dashCd *= 0.7; } },
+  { id: 'blood', icon: '🩸', name: 'Bloodbath', desc: 'Every hit heals you for 35% of the damage dealt.',
+    apply(s) { s.lifesteal += 0.35; } },
+  { id: 'ironclad', icon: '🛡️', name: 'Ironclad', desc: 'Heavy plate: almost no knockback, less damage taken — but slow.',
+    apply(s) { s.kbIn *= 0.25; s.dmgTaken *= 0.75; s.speed *= 0.85; } },
+];
+
 function computeStats(up, active) {
   const n = (id) => Math.min(MAX_TIER, up[id] || 0);
   // Only ONE active ability is equipped: the one last picked (or the first owned if none is recorded).
@@ -738,7 +758,7 @@ function createRoom() {
     map: null,
     mapType: null,
     projectiles: [],
-    shots: [], ev: null,
+    shots: [], ev: null, mutator: null,
     fires: [],
     nextId: 1,
     token: 0,
@@ -800,7 +820,9 @@ function makePlayer(id, name, slot) {
     hookAt: 0,                        // Grappling Hook ready time
     active: null,                     // equipped active ability id (Q)
     abilityAt: 0, stunUntil: 0, cryUntil: 0, cryMul: 1, cryDef: 1,
-    rerolled: false,                  // the free reroll of the current upgrade pick
+    rerolled: false,                  // legacy flag: true = this pick cannot be rerolled (legendary)
+    freeRerolls: 0,                   // the free reroll(s) of the current upgrade pick (1 per pick)
+    rerollBank: 0,                    // extra rerolls earned by winning rounds (kept until used)
     mstats: newMatchStats(),
     airUntil: 0,
     lastAttacker: null,
@@ -928,6 +950,7 @@ function startMatch(room) {
     p.score = 0;
     p.streak = 0;
     p.up = {};
+    p.rerollBank = 0; p.freeRerolls = 0;
     p.active = null;
     p.stats = computeStats(p.up, p.active);
     p.mstats = newMatchStats();
@@ -945,6 +968,7 @@ function startRound(room) {
   room.ev = null;
   room.pending.clear();
   room.lastDeath = null;
+  room.mutator = (room.round >= 2 && Math.random() < MUTATOR_CHANCE) ? MUTATORS[Math.floor(Math.random() * MUTATORS.length)] : null;   // rule-bending round
 
   // New random arena layout every round, with valid spawn points on safe ground.
   const map = buildMap(pickMapType(room.mapType));
@@ -957,6 +981,7 @@ function startRound(room) {
   const now = Date.now();
   for (const p of room.players.values()) {
     p.stats = computeStats(p.up, p.active);
+    if (room.mutator) room.mutator.apply(p.stats);
     const pt = spawnPts[spawnIdx++ % spawnPts.length];
     const sp = { x: r2(pt.x), z: r2(pt.z), rot: r2(Math.atan2(-pt.x, -pt.z)) };
     p.spawn = sp;
@@ -994,6 +1019,7 @@ function startRound(room) {
   io.to(room.code).emit('roundStart', {
     round: room.round, countdown: COUNTDOWN_MS / 1000, map,
     mode: room.mode,
+    mutator: room.mutator ? { id: room.mutator.id, icon: room.mutator.icon, name: room.mutator.name, desc: room.mutator.desc } : null,
     koth: room.koth ? { x: room.koth.x, z: room.koth.z, r: KOTH_ZONE_R, ms: KOTH_ROUND_MS, target: KOTH_TARGET } : null,
   });
   schedule(room, COUNTDOWN_MS, () => {
@@ -1147,8 +1173,9 @@ function concludeRound(room, winnerId, scores) {
 
   // Self-balancing: the LOSERS choose an upgrade. The winner gets nothing, unless this completes a winning streak.
   const losers = [...room.players.values()].filter((p) => p !== winner);
+  if (winner) winner.rerollBank = Math.min(REROLL_BANK_MAX, winner.rerollBank + 1);   // a round win banks a reroll for later picks
   room.pending = new Set(losers.map((p) => p.id));
-  for (const l of losers) { l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3, [], l.up); l.rerolled = false; }   // rolled per player
+  for (const l of losers) { l.offers = pickOffers(Math.random() < BONUS_CARD_CHANCE ? 4 : 3, [], l.up); l.rerolled = false; l.freeRerolls = FREE_REROLLS; }   // rolled per player
 
   let legend = null;
   if (winner && winner.streak >= STREAK_FOR_LEGENDARY) {
@@ -1167,11 +1194,12 @@ function concludeRound(room, winnerId, scores) {
     winnerId: winner ? winner.id : null,
     winnerName: winner ? winner.name : null,
     scores,
+    rerolls: Object.fromEntries([...room.players.values()].map((p) => [p.id, p.rerollBank])),
     losers: losers.map((l) => l.id),
     legendaryFor: legend ? legend.id : null,
     timeout: UPGRADE_MS / 1000,
   });
-  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, canReroll: true, timeout: UPGRADE_MS / 1000 });
+  for (const l of losers) io.to(l.id).emit('offers', { offers: l.offers, bonus: l.offers.length > 3, canReroll: true, rr: rerollInfo(l), timeout: UPGRADE_MS / 1000 });
   if (legend) io.to(legend.id).emit('offers', { offers: legend.offers, legendary: true, timeout: UPGRADE_MS / 1000 });
   emitRoom(room);
   botPicks(room);
@@ -1310,6 +1338,7 @@ function backToLobby(room, message) {
     p.score = 0;
     p.streak = 0;
     p.up = {};
+    p.rerollBank = 0; p.freeRerolls = 0;
     p.active = null;
     p.stats = computeStats(p.up, p.active);
     p.mstats = newMatchStats();
@@ -2261,9 +2290,11 @@ io.on('connection', (socket) => {
     if (!room || room.phase !== 'upgrade') return reply({ ok: false });
     const p = room.players.get(socket.id);
     if (!p || !room.pending.has(p.id) || !p.offers || p.rerolled) return reply({ ok: false });
-    p.rerolled = true;
+    if (p.freeRerolls > 0) p.freeRerolls--;          // the free one goes first,
+    else if (p.rerollBank > 0) p.rerollBank--;       // then rerolls saved from round wins
+    else return reply({ ok: false });
     p.offers = pickOffers(p.offers.length, p.offers, p.up);
-    socket.emit('offers', { offers: p.offers, bonus: p.offers.length > 3, rerolled: true, canReroll: false, timeout: UPGRADE_MS / 1000 });
+    socket.emit('offers', { offers: p.offers, bonus: p.offers.length > 3, rerolled: true, canReroll: p.freeRerolls + p.rerollBank > 0, rr: rerollInfo(p), timeout: UPGRADE_MS / 1000 });
     reply({ ok: true });
   });
 

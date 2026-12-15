@@ -217,6 +217,18 @@
   .ftxt.thorns { color: #8ef07a; } .ftxt.proj { color: #7fe0ff; } .ftxt.ward { color: #bfe8ff; }
   @keyframes floatUp { from { opacity: 1; margin-top: 0; } to { opacity: 0; margin-top: -70px; } }
 
+  /* round mutator: banner (like the map banner, a bit lower) + badge that stays for the round */
+  #mutBanner { position: absolute; top: 126px; left: 50%; transform: translateX(-50%); opacity: 0; pointer-events: none;
+    min-width: 280px; max-width: 92vw; padding: 7px 38px 8px; text-align: center;
+    background: linear-gradient(90deg, rgba(36,10,40,0), rgba(36,10,40,.88) 16%, rgba(36,10,40,.88) 84%, rgba(36,10,40,0));
+    border-top: 1px solid #a64ad0; border-bottom: 1px solid #a64ad0; }
+  #mutBanner .mb-title { display: block; font-weight: 900; font-size: 16px; letter-spacing: 4px; color: #e0a8ff; text-shadow: 0 2px 0 #000; }
+  #mutBanner .mb-hint { display: block; margin-top: 2px; font-size: 11px; letter-spacing: 1px; color: #c9b0dd; }
+  #mutBanner.show { animation: mapIn 5.2s .5s ease-out forwards; }
+  #mutBadge { position: absolute; top: 56px; right: 12px; padding: 4px 12px; font-size: 12px; font-weight: 700; letter-spacing: 2px; color: #e0a8ff;
+    background: rgba(36,10,40,.85); border: 1px solid #a64ad0; border-radius: 14px; text-transform: uppercase; }
+  @media (max-width: 700px) { #mutBanner { top: 112px; } #mutBanner .mb-hint { display: none; } }
+
   #mute { font-size: 16px; }
 
   /* ---------- slow-mo finisher vignette ---------- */
@@ -349,6 +361,8 @@
     <div id="kothStatus"></div>
     <div id="kothRespawn" class="hidden"></div>
   </div>
+  <div id="mutBanner"><span class="mb-title" id="mutTitle"></span><span class="mb-hint" id="mutHint"></span></div>
+  <div id="mutBadge" class="hidden"></div>
   <div id="windHud" class="hidden">💨 <span id="windArrow">➤</span></div>
   <div id="hudTopRight">
     <button id="mute" class="ghost" title="Mute (M)">🔊</button>

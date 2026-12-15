@@ -155,6 +155,13 @@ const Sfx = (() => {
       noise({ dur: 0.12, f0: 5200, f1: 1800, type: 'bandpass', q: 2, vol: 0.25 });
       tone({ f0: 160, f1: 60, dur: 0.18, type: 'sawtooth', vol: 0.18 });
     },
+    // Round mutator reveal: a dark swell and a bell.
+    mutator() {
+      tone({ f0: 70, f1: 140, dur: 0.9, type: 'sawtooth', vol: 0.16 });
+      noise({ dur: 0.8, f0: 200, f1: 1800, q: 1, vol: 0.14 });
+      tone({ f0: 659, dur: 0.7, type: 'sine', vol: 0.12, delay: 0.5 });
+      tone({ f0: 988, dur: 0.9, type: 'sine', vol: 0.09, delay: 0.55 });
+    },
     // Gale, wildfire warning and kill-cam sweep
     wind() {
       noise({ dur: 5.6, f0: 350, f1: 1000, q: 0.5, vol: 0.2 });
@@ -2559,6 +2566,7 @@ socket.on('roundStart', (d) => {
   }
   if (d.koth) { buildKoth(d.koth); announce(`ROUND ${d.round} — KING OF THE HILL`, 'Hold the crown circle alone to score · fallen knights respawn'); } else clearKoth();
   $('roundNum').textContent = d.round;
+  showMutator(d.mutator);
   // 3..2..1 countdown
   let n = d.countdown;
   const tick = () => {
@@ -2576,6 +2584,7 @@ socket.on('fight', () => {
 });
 
 socket.on('roundOver', (d) => {
+  showMutator(null);
   stopKillCam();
   S.wind = null;
   S.phase = 'upgrade';
@@ -2590,6 +2599,7 @@ socket.on('roundOver', (d) => {
     ? 'Waiting for opponents to choose upgrades...'
     : 'Choose a power-up to even the odds.';
   if (!iWon && d.legendaryFor) $('ovSub').textContent += ' The winner is on a streak and claims a LEGENDARY.';
+  if (iWon && d.rerolls && d.rerolls[S.me]) $('ovSub').textContent += ` 🎲 +1 reroll saved (${d.rerolls[S.me]} banked) for your next upgrade pick.`;
   $('cards').innerHTML = '';
   $('waiting').textContent = '';
   $('timerWrap').classList.remove('hidden');
@@ -2607,6 +2617,11 @@ socket.on('offers', (d) => {
   const rr = $('btnReroll');
   rr.classList.toggle('hidden', !d.canReroll);
   rr.disabled = false;
+  if (d.rr) {
+    const f = d.rr.free, b = d.rr.bank;
+    rr.textContent = '🎲 Reroll all cards · ' + [f ? f + ' free' : '', b ? b + ' saved' : ''].filter(Boolean).join(' + ');
+    rr.title = 'Every round win saves one extra reroll (max 5). The free one is used first.';
+  }
   rr.onclick = () => {
     if (S.picked) return;
     rr.disabled = true;
@@ -3156,6 +3171,20 @@ const MAP_HINTS = {
   abandoned_factory: 'Conveyor belts drag you along · crates block slashes and javelins',
 };
 const winTarget = () => (S.room && S.room.winScore) || C.WIN_SCORE;
+/** Round mutator: a banner under the map banner plus a badge that stays up for the whole round. */
+function showMutator(m) {
+  const badge = $('mutBadge'), b = $('mutBanner');
+  if (!m) { badge.classList.add('hidden'); b.classList.remove('show'); return; }
+  badge.textContent = `${m.icon} ${m.name}`;
+  badge.title = m.desc;
+  badge.classList.remove('hidden');
+  $('mutTitle').textContent = `${m.icon} MUTATOR: ${m.name.toUpperCase()}`;
+  $('mutHint').textContent = m.desc;
+  b.classList.remove('show');
+  void b.offsetWidth;
+  b.classList.add('show');
+  setTimeout(() => Sfx.mutator(), 250);
+}
 function showMapBanner(round, map) {
   announce(`ROUND ${round} — ${String(map.name).toUpperCase()}`, MAP_HINTS[map.type] || '');
 }
