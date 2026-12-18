@@ -98,6 +98,13 @@ const Sfx = (() => {
       noise({ dur: 0.32, f0: 2600, f1: 600, q: 1.6, vol: 0.3 });
       tone({ f0: 520, f1: 190, dur: 0.2, type: 'triangle', vol: 0.14 });
     },
+    // Power orbs: sparkle when one drops, a rising chime when taken, a boom for the bomb.
+    orbSpawn() { [988, 1319].forEach((f, i) => tone({ f0: f, dur: 0.25, type: 'sine', vol: 0.09, delay: i * 0.1 })); },
+    orbTake(k) {
+      if (k === 'bomb') { tone({ f0: 120, f1: 40, dur: 0.45, type: 'sawtooth', vol: 0.3 }); noise({ dur: 0.4, f0: 2400, f1: 200, type: 'lowpass', q: 1, vol: 0.4 }); return; }
+      const base = { heal: 523, power: 392, haste: 784, shield: 440 }[k] || 523;
+      [1, 1.26, 1.5, 2].forEach((m, i) => tone({ f0: base * m, dur: 0.2, type: 'triangle', vol: 0.16, delay: i * 0.055 }));
+    },
     ward() {
       tone({ f0: 1320, f1: 1280, dur: 0.45, type: 'sine', vol: 0.22 });
       tone({ f0: 1980, f1: 1900, dur: 0.35, type: 'triangle', vol: 0.1, delay: 0.02 });
@@ -1953,7 +1960,7 @@ class Knight {
     this.group.add(this.tag.spr);
     this.statusFx = makeStatus();
     this.group.add(this.statusFx.spr);
-    this.sl = false; this.stun = false; this.cry = false;
+    this.sl = false; this.stun = false; this.cry = false; this.bp = false; this.bh = false; this.bs = 0;
 
     this.pos = new THREE.Vector3(p.spawn.x, 0, p.spawn.z);
     this.target = this.pos.clone();
@@ -2170,6 +2177,9 @@ class Knight {
       if (this.burning) items.push({ e: '🔥', c: '#ff7a2a' });
       if (this.sl) items.push({ e: '🧊', c: '#7fd8ff' });
       if (this.cry) items.push({ e: '📣', c: '#ff5a3a' });
+      if (this.bp) items.push({ e: '💪', c: '#ff7a3a' });
+      if (this.bh) items.push({ e: '💨', c: '#ffd84a' });
+      if (this.bs > 0) items.push({ e: '🔰', c: '#6fc8ff', n: this.bs });
       if (this.ward) items.push({ e: '💠', c: '#8fd8ff' });
       if (this.rage > 0) items.push({ e: '😤', c: '#ff4a3a', n: this.rage });
       if (this.regen) items.push({ e: '🌿', c: '#6fff8a' });
@@ -2420,6 +2430,25 @@ function addBolt(x1, z1, x2, z2) {
 
 const projMeshes = new Map();
 const fireMeshes = new Map();
+const orbMeshes = new Map();
+const ORB_COL = { heal: 0x5fe07c, power: 0xff5a3a, haste: 0xffd84a, shield: 0x6fc8ff, bomb: 0xb04aff };
+const ORB_ICON = { heal: '💚', power: '💪', haste: '💨', shield: '🔰', bomb: '💥' };
+const ORB_NAME = { heal: 'HEAL', power: 'POWER', haste: 'HASTE', shield: 'SHIELD', bomb: 'BOMB' };
+/** A floating glowing orb over a ring on the floor, with a faint pillar of light so it can be spotted across the arena. */
+function makeOrbMesh(kind) {
+  const col = ORB_COL[kind] || 0xffffff;
+  const grp = new THREE.Group();
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(0.42, 16, 12), new THREE.MeshBasicMaterial({ color: col }));
+  const halo = new THREE.Mesh(new THREE.SphereGeometry(0.7, 14, 10), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.25, depthWrite: false }));
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.1, 28).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthWrite: false }));
+  ring.position.y = 0.05;
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.5, 6, 10, 1, true), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
+  beam.position.y = 3;
+  ball.position.y = halo.position.y = 1.25;
+  grp.add(ball, halo, ring, beam);
+  grp.userData = { ball, halo, ring, beam };
+  return { mesh: grp, kind, life: 15, seed: 0 };
+}
 const projGeo = new THREE.RingGeometry(0.45, 1, 16, 1, -1.0, 2.0).rotateX(-Math.PI / 2);
 const javShaftGeo = new THREE.CylinderGeometry(0.06, 0.06, 1.7, 6).rotateZ(-Math.PI / 2);
 const javTipGeo = new THREE.ConeGeometry(0.17, 0.5, 6).rotateZ(-Math.PI / 2);
@@ -2749,7 +2778,8 @@ socket.on('state', (m) => {
     k.setWard(!!s.w);
     k.phoenixReady = !!s.f;
     k.regen = !!s.rg;
-    k.sl = !!s.sl; k.stun = !!s.st; k.cry = !!s.cr;
+    k.sl = !!s.sl; k.stun = !!s.st; k.cry = !!s.cr; k.bp = !!s.bp; k.bh = !!s.bh; k.bs = s.bs || 0;
+    if (s.i === S.me) L.haste = !!s.bh;
     if ((s.fz || 0) > k.rage && k.perks.frenzy) { Sfx.rage(s.fz); burst(k.pos.x, 1.2, k.pos.z, 0xff3a1a, 10 + s.fz * 3, 4, 4, 0.5); }
     k.rage = s.fz || 0;
     if (s.i !== S.me) k.mired = !!s.m;
@@ -2776,6 +2806,23 @@ socket.on('state', (m) => {
     o.mesh.rotation.y = p.r - Math.PI / 2;
   }
   for (const [id, o] of projMeshes) if (!seenP.has(id)) { scene.remove(o.mesh); projMeshes.delete(id); }
+  // power orbs
+  const seenO = new Set();
+  for (const ob of (m.ob || [])) {
+    seenO.add(ob.i);
+    let o = orbMeshes.get(ob.i);
+    if (!o) {
+      o = makeOrbMesh(ob.k);
+      o.mesh.position.set(ob.x, 0, ob.z);
+      scene.add(o.mesh);
+      o.seed = Math.random() * 10;
+      orbMeshes.set(ob.i, o);
+      Sfx.orbSpawn();
+      burst(ob.x, 1.2, ob.z, ORB_COL[ob.k], 18, 3, 5, 0.7);
+    }
+    o.life = ob.l;
+  }
+  for (const [id, o] of orbMeshes) if (!seenO.has(id)) { scene.remove(o.mesh); orbMeshes.delete(id); }
   // fire
   const seenF = new Set();
   for (const f of m.fr) {
@@ -2961,6 +3008,27 @@ socket.on('bolt', (d) => {
   Sfx.zap();
   S.shake = Math.max(S.shake, d.t === S.me ? 0.7 : 0.25);
 });
+socket.on('orbTake', (d) => {
+  const col = ORB_COL[d.k] || 0xffffff;
+  Sfx.orbTake(d.k);
+  const k = S.knights.get(d.by);
+  const who = k ? k.name || '' : '';
+  if (d.k === 'bomb') {
+    addShockRing(d.x, d.z, 4.2, col); addShockRing(d.x, d.z, 2.6, 0xffffff);
+    burst(d.x, 1, d.z, col, 50, 8, 7, 0.9);
+    S.shake = Math.max(S.shake, 0.9);
+  } else {
+    burst(d.x, 1.2, d.z, col, 34, 5, 7, 0.8);
+    addShockRing(d.x, d.z, 1.8, col);
+  }
+  floatText(d.x, 2.6, d.z, d.k === 'heal' ? `+${d.v} HP` : `${ORB_ICON[d.k]} ${ORB_NAME[d.k]}`, d.k === 'heal' ? 'heal' : 'hit');
+  if (d.by === S.me) announce(`${ORB_ICON[d.k]} ${ORB_NAME[d.k]} ORB`, { heal: 'Health restored', power: '+60% damage for 7 seconds', haste: '+40% speed for 6 seconds', shield: 'Absorbs the next 30 damage', bomb: 'Foes nearby are blasted away!' }[d.k]);
+});
+socket.on('orbShield', (d) => {
+  addShockRing(d.x, d.z, 1.3, 0x6fc8ff);
+  burst(d.x, 1.2, d.z, 0x6fc8ff, 10, 3, 3, 0.4);
+  Sfx.ward();
+});
 socket.on('phoenix', (d) => {
   addShockRing(d.x, d.z, d.r, 0xff7a1a);
   addShockRing(d.x, d.z, d.r * 0.65, 0xffd24a);
@@ -3094,6 +3162,8 @@ function clearWorldFx() {
   projMeshes.clear();
   for (const [, o] of fireMeshes) scene.remove(o.mesh);
   fireMeshes.clear();
+  for (const [, o] of orbMeshes) scene.remove(o.mesh);
+  orbMeshes.clear();
 }
 
 /** Heroic Leap touchdown: dust ring + thud. */
@@ -4072,7 +4142,8 @@ function updateLocal(dt, nowMs) {
     if (Math.random() < 0.7) emit(L.x, 0.3, L.z, rand(-1, 1), rand(0.5, 1.5), rand(-1, 1), 0xcdbd90, 0.35);
   } else {
     free = true;
-    vx = mv.x * st.speed * slowK; vz = mv.z * st.speed * slowK;
+    const hm = L.haste ? 1.4 : 1;                    // Haste orb
+    vx = mv.x * st.speed * slowK * hm; vz = mv.z * st.speed * slowK * hm;
   }
   // hot tar: heavy slow, no sliding (dashes and flights carry you through)
   k.mired = L.leapT <= 0 && inTar(S.map, L.x, L.z);
@@ -4189,6 +4260,17 @@ function updateFx(dt) {
     o.mesh.position.z = lerp(o.mesh.position.z, o.tz, 1 - Math.exp(-dt * 24));
     o.mesh.position.y = 0.8;
     if (Math.random() < 0.7) emit(o.mesh.position.x, 0.8, o.mesh.position.z, rand(-1, 1), rand(0, 1.2), rand(-1, 1), o.trail, 0.35);
+  }
+  for (const [, o] of orbMeshes) {
+    const t = S.time, u = o.mesh.userData;
+    const blink = o.life < 3.5 ? (Math.sin(t * 16) > 0 ? 1 : 0.25) : 1;      // about to vanish: blinks
+    u.ball.position.y = 1.25 + Math.sin(t * 2.6 + o.seed) * 0.18;
+    u.halo.position.y = u.ball.position.y;
+    u.ball.material.opacity = blink; u.ball.material.transparent = blink < 1;
+    u.halo.material.opacity = 0.25 * blink; u.beam.material.opacity = 0.16 * blink; u.ring.material.opacity = 0.8 * blink;
+    u.ring.rotation.y = t * 1.4;
+    u.ring.scale.setScalar(1 + 0.06 * Math.sin(t * 4 + o.seed));
+    if (Math.random() < 0.25) emit(o.mesh.position.x + rand(-0.5, 0.5), 0.2, o.mesh.position.z + rand(-0.5, 0.5), 0, rand(0.8, 1.8), 0, ORB_COL[o.kind], 0.8, -1);
   }
   for (const [, o] of fireMeshes) {
     const t = S.time;

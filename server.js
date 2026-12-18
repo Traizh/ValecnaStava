@@ -758,7 +758,7 @@ function createRoom() {
     map: null,
     mapType: null,
     projectiles: [],
-    shots: [], ev: null, mutator: null,
+    shots: [], ev: null, mutator: null, orbs: [], orbSeq: 0, orbNext: 0,
     fires: [],
     nextId: 1,
     token: 0,
@@ -966,6 +966,8 @@ function startRound(room) {
   room.fires = [];
   room.shots = [];
   room.ev = null;
+  room.orbs = [];
+  room.orbNext = Infinity;
   room.pending.clear();
   room.lastDeath = null;
   room.mutator = (room.round >= 2 && Math.random() < MUTATOR_CHANCE) ? MUTATORS[Math.floor(Math.random() * MUTATORS.length)] : null;   // rule-bending round
@@ -993,6 +995,7 @@ function startRound(room) {
     p.lastSlash = 0;
     p.lastDash = 0;
     p.hookAt = 0;
+    p.powerUntil = p.hasteUntil = p.shieldUntil = 0; p.shieldHp = 0;
     p.abilityAt = 0; p.stunUntil = 0; p.cryUntil = 0;
     p.ignoreUntil = now + 300;
     p.airUntil = 0;
@@ -1026,6 +1029,7 @@ function startRound(room) {
     room.phase = 'fight';
     room.lastTick = Date.now();
     room.fightAt = room.lastTick;
+    room.orbNext = room.fightAt + ORB_FIRST_MS;
     if (room.koth) room.koth.endAt = room.fightAt + KOTH_ROUND_MS;
     io.to(room.code).emit('fight');
     // Map event: most rounds get one surprise somewhere in the middle of the fight.
@@ -1125,6 +1129,7 @@ function pickOffers(count, avoid = [], up = {}) {
 }
 
 function endRound(room, winner) {
+  room.orbs = [];
   room.projectiles = [];
   room.fires = [];
   for (const p of room.players.values()) p.burning = false;
@@ -1384,6 +1389,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   // Guardian's Aegis: swallow one direct hit completely (no damage, knockback or chill).
   const now = Date.now();
   if (atk && atk.id !== tgt.id && kind !== 'thorns' && now < atk.cryUntil) dmg *= atk.cryMul;      // War Cry: hit harder
+  if (atk && atk.id !== tgt.id && kind !== 'thorns' && now < (atk.powerUntil || 0)) dmg *= ORB_POWER_MUL;   // Power orb
   const direct = !!(atk && atk.id !== tgt.id && (kind === 'melee' || kind === 'proj'));
   let crit = false;
   if (direct && atk.stats.frenzy > 0) {
@@ -1403,6 +1409,12 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
   }
   dmg *= tgt.stats.dmgTaken;   // Iron Stance
   if (now < tgt.cryUntil) dmg *= tgt.cryDef;   // War Cry: take less
+  if (tgt.shieldHp > 0 && now < tgt.shieldUntil && kind !== 'thorns') {            // Shield orb: soaks damage first
+    const soak = Math.min(tgt.shieldHp, dmg);
+    tgt.shieldHp -= soak; dmg -= soak;
+    io.to(room.code).emit('orbShield', { t: tgt.id, x: r2(tgt.x), z: r2(tgt.z), left: Math.ceil(tgt.shieldHp) });
+    if (dmg <= 0.01) return;
+  }
   tgt.hitAt = now;
   if (direct && atk.stats.frenzy > 0) { atk.rage = Math.min(atk.stats.frenzyMax, atk.rage + 1); atk.rageUntil = now + 4000; }
   const dealt = Math.min(dmg, tgt.hp);
@@ -1703,6 +1715,60 @@ function floorPoint(map, margin = 0) {
   return null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Power orbs: glowing pickups drop into the arena mid-round and the  */
+/* knights fight over them.                                           */
+/* ------------------------------------------------------------------ */
+const ORB_FIRST_MS = 5000, ORB_MIN_MS = 6500, ORB_MAX_MS = 10500, ORB_LIFE_MS = 15000, ORB_MAX = 2, ORB_PICK_R = 1.15;
+const ORB_HEAL = 35, ORB_POWER_MUL = 1.6, ORB_POWER_MS = 7000, ORB_HASTE_MUL = 1.4, ORB_HASTE_MS = 6000, ORB_SHIELD_HP = 30, ORB_SHIELD_MS = 9000;
+const ORB_BOMB_R = 4.2, ORB_BOMB_DMG = 16;
+const ORB_KINDS = [
+  { k: 'heal', w: 26 }, { k: 'power', w: 24 }, { k: 'haste', w: 22 }, { k: 'shield', w: 16 }, { k: 'bomb', w: 12 },
+];
+function rollOrbKind() {
+  let t = Math.random() * ORB_KINDS.reduce((a, o) => a + o.w, 0);
+  for (const o of ORB_KINDS) { if ((t -= o.w) <= 0) return o.k; }
+  return 'heal';
+}
+function takeOrb(room, p, o, now) {
+  const x = r2(o.x), z = r2(o.z);
+  io.to(room.code).emit('orbTake', { i: o.id, by: p.id, k: o.k, x, z, v: o.k === 'heal' ? Math.round(Math.min(ORB_HEAL, p.stats.maxHp - p.hp)) : 0 });
+  if (o.k === 'heal') p.hp = Math.min(p.stats.maxHp, p.hp + ORB_HEAL);
+  else if (o.k === 'power') p.powerUntil = now + ORB_POWER_MS;
+  else if (o.k === 'haste') p.hasteUntil = now + ORB_HASTE_MS;
+  else if (o.k === 'shield') { p.shieldHp = ORB_SHIELD_HP; p.shieldUntil = now + ORB_SHIELD_MS; }
+  else if (o.k === 'bomb') {
+    for (const t of room.players.values()) {
+      if (t === p || !t.alive) continue;
+      const dx = t.x - o.x, dz = t.z - o.z, d = Math.hypot(dx, dz);
+      if (d < ORB_BOMB_R + 0.55 * t.stats.size) applyDamage(room, p, t, ORB_BOMB_DMG, d ? dx / d : 1, d ? dz / d : 0, 'nova');
+    }
+  }
+}
+function stepOrbs(room, now) {
+  if (!room.map) return;
+  room.orbs = room.orbs.filter((o) => now < o.expire);
+  if (now >= room.orbNext && room.orbs.length < ORB_MAX) {
+    for (let tries = 0; tries < 12; tries++) {
+      const pt = floorPoint(room.map, 2);
+      if (!pt) break;
+      if (room.orbs.some((o) => Math.hypot(o.x - pt.x, o.z - pt.z) < 5)) continue;
+      room.orbs.push({ id: ++room.orbSeq, k: rollOrbKind(), x: pt.x, z: pt.z, expire: now + ORB_LIFE_MS });
+      break;
+    }
+    room.orbNext = now + ORB_MIN_MS + Math.random() * (ORB_MAX_MS - ORB_MIN_MS);
+  }
+  for (const o of room.orbs.slice()) {
+    let taker = null, bd = Infinity;
+    for (const p of room.players.values()) {
+      if (!p.alive || now < p.airUntil) continue;                       // flying knights fly over it
+      const d = Math.hypot(p.x - o.x, p.z - o.z);
+      if (d < ORB_PICK_R + 0.3 * p.stats.size && d < bd) { taker = p; bd = d; }
+    }
+    if (taker) { room.orbs.splice(room.orbs.indexOf(o), 1); takeOrb(room, taker, o, now); }
+  }
+}
+
 function stepEvents(room, now) {
   const map = room.map, ev = room.ev;
   if (!map) return;
@@ -1961,7 +2027,7 @@ function stepBots(room, now, dt) {
         if (found) { hx = found.x; hz = found.z; } else { hx = 0; hz = 0; }
       }
       const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
-      const spd = s.speed * slow * ai.skill * 0.92;
+      const spd = s.speed * slow * ai.skill * 0.92 * (now < (p.hasteUntil || 0) ? ORB_HASTE_MUL : 1);
       nx += hx * spd * dt; nz += hz * spd * dt;
       if (foe) p.rot = Math.atan2(foe.x - p.x, foe.z - p.z); else p.rot = Math.atan2(dx, dz);
     } else if (foe) {
@@ -1980,6 +2046,11 @@ function stepBots(room, now, dt) {
       else if (fd > reach * 0.9) { mx = ux + -uz * ai.strafe * 0.35; mz = uz + ux * ai.strafe * 0.35; }
       else if (fd < reach * 0.5) { mx = -ux * 0.6 + -uz * ai.strafe * 0.6; mz = -uz * 0.6 + ux * ai.strafe * 0.6; }
       else { mx = -uz * ai.strafe; mz = ux * ai.strafe; }                                         // circle the foe
+      if (fd > reach + 2.2 && !low && room.orbs.length) {                                         // nobody to hit right now: grab a nearby orb
+        let ob = null, od = 8.5;
+        for (const o of room.orbs) { const d = Math.hypot(o.x - p.x, o.z - p.z); if (d < od && (o.k !== 'heal' || p.hp < s.maxHp * 0.85) && !botDanger(room, now, o.x, o.z)) { ob = o; od = d; } }
+        if (ob) { mx = (ob.x - p.x) / od; mz = (ob.z - p.z) / od; }
+      }
       let ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
       // pick the first safe heading (straight, then fanning out); escape when already standing in danger
       const inDanger = botDanger(room, now, p.x, p.z);
@@ -1994,7 +2065,7 @@ function stepBots(room, now, dt) {
       }
       if (best) {
         const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
-        const spd = s.speed * slow * ai.skill * 0.92;
+        const spd = s.speed * slow * ai.skill * 0.92 * (now < (p.hasteUntil || 0) ? ORB_HASTE_MUL : 1);
         nx += best.x * spd * dt; nz += best.z * spd * dt;
       }
       // face the foe, swing when in reach
@@ -2097,6 +2168,7 @@ setInterval(() => {
       stepProjectiles(room, dt);
       stepArena(room, now);
       stepEvents(room, now);
+      stepOrbs(room, now);
       stepHazards(room);
       stepFires(room, now, dt);
       stepLegends(room, now, dt);
@@ -2116,6 +2188,9 @@ setInterval(() => {
         sl: p.alive && now < (p.slowUntil || 0) ? 1 : 0,                        // chilled / slowed
         st: p.alive && now < p.stunUntil ? 1 : 0,                               // stunned
         cr: p.alive && now < p.cryUntil ? 1 : 0,                                // War Cry active
+        bp: p.alive && now < (p.powerUntil || 0) ? 1 : 0,                       // Power orb
+        bh: p.alive && now < (p.hasteUntil || 0) ? 1 : 0,                       // Haste orb
+        bs: p.alive && p.shieldHp > 0 && now < (p.shieldUntil || 0) ? Math.ceil(p.shieldHp) : 0,   // Shield orb HP left
       })),
       pr: room.projectiles.map((p) => ({ i: p.id, x: r2(p.x), z: r2(p.z), r: r2(Math.atan2(p.vx, p.vz)), t: p.javelin ? 1 : 0 })),
       kh: room.koth ? {
@@ -2124,6 +2199,7 @@ setInterval(() => {
         t: Math.max(0, Math.ceil((room.koth.endAt - now) / 1000)),
         rs: Object.fromEntries(Object.entries(room.koth.respawn).filter(([, v]) => v).map(([id, v]) => [id, Math.max(0, Math.ceil((v - now) / 1000))])),
       } : null,
+      ob: room.orbs.map((o) => ({ i: o.id, k: o.k, x: o.x, z: o.z, l: r2((o.expire - now) / 1000) })),
       fr: room.fires.map((f) => ({ i: f.id, x: r2(f.x), z: r2(f.z), l: r2((f.expire - now) / 1000) })),
     });
   }
