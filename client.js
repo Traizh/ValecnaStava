@@ -105,6 +105,10 @@ const Sfx = (() => {
       const base = { heal: 523, power: 392, haste: 784, shield: 440 }[k] || 523;
       [1, 1.26, 1.5, 2].forEach((m, i) => tone({ f0: base * m, dur: 0.2, type: 'triangle', vol: 0.16, delay: i * 0.055 }));
     },
+    // Hot Crown: tick-tick for the last seconds, a dark bell when the crown changes hands, a boom when it blows.
+    fuse(n) { tone({ f0: 900 + (3 - n) * 220, dur: 0.09, type: 'square', vol: 0.12 }); },
+    curse() { tone({ f0: 196, f1: 98, dur: 0.5, type: 'sawtooth', vol: 0.2 }); tone({ f0: 740, f1: 560, dur: 0.4, type: 'sine', vol: 0.1, delay: 0.05 }); },
+    curseBlast() { tone({ f0: 110, f1: 32, dur: 0.6, type: 'sawtooth', vol: 0.34 }); noise({ dur: 0.5, f0: 3000, f1: 150, type: 'lowpass', q: 1, vol: 0.5 }); },
     ward() {
       tone({ f0: 1320, f1: 1280, dur: 0.45, type: 'sine', vol: 0.22 });
       tone({ f0: 1980, f1: 1900, dur: 0.35, type: 'triangle', vol: 0.1, delay: 0.02 });
@@ -1960,7 +1964,7 @@ class Knight {
     this.group.add(this.tag.spr);
     this.statusFx = makeStatus();
     this.group.add(this.statusFx.spr);
-    this.sl = false; this.stun = false; this.cry = false; this.bp = false; this.bh = false; this.bs = 0;
+    this.sl = false; this.stun = false; this.cry = false; this.bp = false; this.bh = false; this.bs = 0; this.cursed = false; this.fuse = 0;
 
     this.pos = new THREE.Vector3(p.spawn.x, 0, p.spawn.z);
     this.target = this.pos.clone();
@@ -2177,6 +2181,7 @@ class Knight {
       if (this.burning) items.push({ e: '🔥', c: '#ff7a2a' });
       if (this.sl) items.push({ e: '🧊', c: '#7fd8ff' });
       if (this.cry) items.push({ e: '📣', c: '#ff5a3a' });
+      if (this.cursed) items.push({ e: '💣', c: '#ff3a3a', n: this.fuse });
       if (this.bp) items.push({ e: '💪', c: '#ff7a3a' });
       if (this.bh) items.push({ e: '💨', c: '#ffd84a' });
       if (this.bs > 0) items.push({ e: '🔰', c: '#6fc8ff', n: this.bs });
@@ -2779,7 +2784,8 @@ socket.on('state', (m) => {
     k.phoenixReady = !!s.f;
     k.regen = !!s.rg;
     k.sl = !!s.sl; k.stun = !!s.st; k.cry = !!s.cr; k.bp = !!s.bp; k.bh = !!s.bh; k.bs = s.bs || 0;
-    if (s.i === S.me) L.haste = !!s.bh;
+    if (s.i === S.me) L.hasteMul = s.bh ? 1.4 : (m.cs && m.cs.i === s.i ? 1.2 : 1);
+    k.cursed = !!(m.cs && m.cs.i === s.i); k.fuse = k.cursed ? m.cs.f : 0;
     if ((s.fz || 0) > k.rage && k.perks.frenzy) { Sfx.rage(s.fz); burst(k.pos.x, 1.2, k.pos.z, 0xff3a1a, 10 + s.fz * 3, 4, 4, 0.5); }
     k.rage = s.fz || 0;
     if (s.i !== S.me) k.mired = !!s.m;
@@ -3007,6 +3013,24 @@ socket.on('bolt', (d) => {
   burst(d.x2, 1.2, d.z2, 0x9fd4ff, 22, 6, 5, 0.45);
   Sfx.zap();
   S.shake = Math.max(S.shake, d.t === S.me ? 0.7 : 0.25);
+});
+socket.on('curseMove', (d) => {
+  const to = S.knights.get(d.to);
+  const nm = (id) => (id === S.me ? 'You' : (S.knights.get(id) || {}).name || 'A knight');
+  addShockRing(d.x, d.z, 1.8, 0xb04aff);
+  burst(d.x, 1.4, d.z, 0xb04aff, 30, 5, 6, 0.8);
+  Sfx.curse();
+  const title = d.to === S.me ? '💣 YOU HOLD THE CURSED CROWN!' : `💣 ${String(nm(d.to)).toUpperCase()} IS CURSED`;
+  announce(title, d.to === S.me ? 'Hit someone to pass it on before the fuse runs out!' : 'Stay away — or hit them first when the crown comes your way');
+  if (to && d.why === 'hit') S.shake = Math.max(S.shake, d.to === S.me || d.from === S.me ? 0.6 : 0.25);
+});
+socket.on('curseBlast', (d) => {
+  addShockRing(d.x, d.z, d.r, 0xff3a2a); addShockRing(d.x, d.z, d.r * 0.6, 0xffd24a);
+  burst(d.x, 1.2, d.z, 0xff4a2a, 60, 8, 8, 1);
+  burst(d.x, 1.2, d.z, 0xb04aff, 30, 5, 9, 0.9);
+  floatText(d.x, 3, d.z, 'BOOM!', 'hit');
+  Sfx.curseBlast();
+  S.shake = Math.max(S.shake, 1.1);
 });
 socket.on('orbTake', (d) => {
   const col = ORB_COL[d.k] || 0xffffff;
@@ -3315,10 +3339,11 @@ function renderLobby() {
   bb.classList.toggle('botsOn', bots);
   bb.classList.toggle('ghost', !bots);
   bb.disabled = !isHost;
-  const mb = $('btnMode'), koth = r.mode === 'koth';
-  mb.textContent = `${koth ? '👑 Mode: King of the Hill' : '⚔ Mode: Last Knight Standing'}${isHost ? '' : ' (host decides)'}`;
-  mb.classList.toggle('botsOn', koth);
-  mb.classList.toggle('ghost', !koth);
+  const mb = $('btnMode'), koth = r.mode === 'koth', potato = r.mode === 'potato';
+  mb.textContent = `${koth ? '👑 Mode: King of the Hill' : potato ? '💣 Mode: Hot Crown' : '⚔ Mode: Last Knight Standing'}${isHost ? '' : ' (host decides)'}`;
+  mb.title = potato ? 'One knight carries a cursed crown with a ticking fuse. Land a melee hit on someone to pass it on — or it blows up on you.' : '';
+  mb.classList.toggle('botsOn', koth || potato);
+  mb.classList.toggle('ghost', !koth && !potato);
   mb.disabled = !isHost;
   $('winScore').textContent = winTarget();
   $('lobbyMsg').textContent = full
@@ -3632,7 +3657,7 @@ $('btnPlayAgain').onclick = () => {
 };
 $('btnMvpLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnStart').onclick = () => { Sfx.click(); socket.emit('startMatch'); };
-$('btnMode').onclick = () => { Sfx.click(); socket.emit('setMode', S.room && S.room.mode === 'koth' ? 'classic' : 'koth'); };
+$('btnMode').onclick = () => { Sfx.click(); socket.emit('setMode', { classic: 'koth', koth: 'potato', potato: 'classic' }[(S.room && S.room.mode) || 'classic'] || 'classic'); };
 $('btnBots').onclick = () => { Sfx.click(); socket.emit('setBots', !(S.room && S.room.bots)); };
 $('btnLeave').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
 $('btnLeaveMatch').onclick = () => { Sfx.click(); socket.emit('leaveRoom'); resetToMenu(); };
@@ -4142,7 +4167,7 @@ function updateLocal(dt, nowMs) {
     if (Math.random() < 0.7) emit(L.x, 0.3, L.z, rand(-1, 1), rand(0.5, 1.5), rand(-1, 1), 0xcdbd90, 0.35);
   } else {
     free = true;
-    const hm = L.haste ? 1.4 : 1;                    // Haste orb
+    const hm = L.hasteMul || 1;                      // Haste orb / Hot Crown carrier
     vx = mv.x * st.speed * slowK * hm; vz = mv.z * st.speed * slowK * hm;
   }
   // hot tar: heavy slow, no sliding (dashes and flights carry you through)
@@ -4374,6 +4399,16 @@ function kothColor() {
   if (KOTH.holder && S.room) { const p = S.room.players.find((q) => q.id === KOTH.holder); if (p) return SLOT_HEX[p.slot]; }
   return 0xffd24a;
 }
+/** Hot Crown: the carrier smokes and sparks, faster as the fuse runs down; everyone hears the last-seconds ticking. */
+let lastFuseBeep = -1;
+function updateCurse(dt) {
+  let carrier = null;
+  S.knights.forEach((k) => { if (k.cursed && k.alive) carrier = k; });
+  if (!carrier) { lastFuseBeep = -1; return; }
+  const urgent = carrier.fuse <= 3;
+  if (Math.random() < (urgent ? 0.9 : 0.35)) emit(carrier.pos.x + rand(-0.4, 0.4), rand(0.6, 2.2), carrier.pos.z + rand(-0.4, 0.4), rand(-0.5, 0.5), rand(1.5, 3.5), rand(-0.5, 0.5), urgent ? 0xff3a2a : 0xb04aff, 0.6, 0);
+  if (carrier.fuse <= 3 && carrier.fuse !== lastFuseBeep) { lastFuseBeep = carrier.fuse; Sfx.fuse(carrier.fuse); }
+}
 function updateKoth(dt, t) {
   if (!KOTH.on || !KOTH.group) return;
   KOTH.crown.rotation.y += dt * 1.6;
@@ -4439,6 +4474,7 @@ function frame(now) {
     if (S.mode === 'match' && !S.replayDone && (S.phase === 'fight' || S.phase === 'finisher')) recordFrame(now);
   }
   updateWind(dt, now);
+  updateCurse(dt);
   updateFx(dt);
   updateParticles(dt);
   updateArena(S.time, dt);

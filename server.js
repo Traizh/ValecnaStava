@@ -758,7 +758,7 @@ function createRoom() {
     map: null,
     mapType: null,
     projectiles: [],
-    shots: [], ev: null, mutator: null, orbs: [], orbSeq: 0, orbNext: 0,
+    shots: [], ev: null, mutator: null, orbs: [], orbSeq: 0, orbNext: 0, curse: null,
     fires: [],
     nextId: 1,
     token: 0,
@@ -767,7 +767,7 @@ function createRoom() {
     returned: new Set(),
     lastDeath: null,
     autoTimer: null,
-    mode: 'classic',                   // host toggle: 'classic' (last knight standing) | 'koth' (King of the Hill)
+    mode: 'classic',                   // host toggle: 'classic' (last knight standing) | 'koth' (King of the Hill) | 'potato' (Hot Crown)
     koth: null,
     botsOn: true,                      // host toggle: fill empty slots with bots when the match starts
     wind: null,
@@ -966,6 +966,7 @@ function startRound(room) {
   room.fires = [];
   room.shots = [];
   room.ev = null;
+  room.curse = null;
   room.orbs = [];
   room.orbNext = Infinity;
   room.pending.clear();
@@ -1030,6 +1031,10 @@ function startRound(room) {
     room.lastTick = Date.now();
     room.fightAt = room.lastTick;
     room.orbNext = room.fightAt + ORB_FIRST_MS;
+    if (room.mode === 'potato') {                                    // Hot Crown: somebody gets the cursed crown
+      const alive = [...room.players.values()].filter((q) => q.alive);
+      if (alive.length > 1) { const first = alive[Math.floor(Math.random() * alive.length)]; passCurse(room, first, null, room.fightAt, 'start'); room.curse.fuseAt = room.fightAt + CURSE_FIRST_MS; }
+    }
     if (room.koth) room.koth.endAt = room.fightAt + KOTH_ROUND_MS;
     io.to(room.code).emit('fight');
     // Map event: most rounds get one surprise somewhere in the middle of the fight.
@@ -1130,6 +1135,7 @@ function pickOffers(count, avoid = [], up = {}) {
 
 function endRound(room, winner) {
   room.orbs = [];
+  room.curse = null;
   room.projectiles = [];
   room.fires = [];
   for (const p of room.players.values()) p.burning = false;
@@ -1416,6 +1422,7 @@ function applyDamage(room, atk, tgt, dmg, dx, dz, kind) {
     if (dmg <= 0.01) return;
   }
   tgt.hitAt = now;
+  if (room.curse && atk && room.curse.id === atk.id && atk.id !== tgt.id && kind === 'melee' && now >= room.curse.lockUntil) passCurse(room, tgt, atk, now, 'hit');   // Hot Crown: tag!
   if (direct && atk.stats.frenzy > 0) { atk.rage = Math.min(atk.stats.frenzyMax, atk.rage + 1); atk.rageUntil = now + 4000; }
   const dealt = Math.min(dmg, tgt.hp);
   tgt.hp = Math.max(0, tgt.hp - dmg);
@@ -1769,6 +1776,48 @@ function stepOrbs(room, now) {
   }
 }
 
+/* ------------------------------------------------------------------ */
+/* Hot Crown mode: one knight carries a cursed, ticking crown. Land a */
+/* melee hit on someone to pass it on, or it blows up in your face.   */
+/* ------------------------------------------------------------------ */
+const CURSE_FIRST_MS = 10000, CURSE_PASS_MS = 8000, CURSE_LOCK_MS = 700, CURSE_SELF_DMG = 32, CURSE_BLAST_R = 3.6, CURSE_BLAST_DMG = 13, CURSE_SPEED = 1.2;
+const botSpeedMul = (room, p, now) => (now < (p.hasteUntil || 0) ? ORB_HASTE_MUL : 1) * (room.curse && room.curse.id === p.id ? CURSE_SPEED : 1);
+function passCurse(room, to, from, now, why) {
+  room.curse = { id: to.id, fuseAt: now + CURSE_PASS_MS, lockUntil: now + CURSE_LOCK_MS };
+  io.to(room.code).emit('curseMove', { to: to.id, from: from ? from.id : null, x: r2(to.x), z: r2(to.z), why });
+}
+function nearestAliveFoe(room, p) {
+  let best = null, bd = Infinity;
+  for (const t of room.players.values()) {
+    if (t === p || !t.alive) continue;
+    const d = Math.hypot(t.x - p.x, t.z - p.z);
+    if (d < bd) { bd = d; best = t; }
+  }
+  return best;
+}
+function stepCurse(room, now) {
+  const c = room.curse;
+  if (!c) return;
+  const holder = room.players.get(c.id);
+  if (!holder) { room.curse = null; return; }
+  if (!holder.alive) {                                           // the carrier fell (lava, abyss, a blade): it jumps to the nearest knight
+    const nx = nearestAliveFoe(room, holder);
+    if (nx) passCurse(room, nx, holder, now, 'death'); else room.curse = null;
+    return;
+  }
+  if (now < c.fuseAt) return;
+  // BOOM
+  io.to(room.code).emit('curseBlast', { t: holder.id, x: r2(holder.x), z: r2(holder.z), r: CURSE_BLAST_R });
+  for (const t of room.players.values()) {
+    if (t === holder || !t.alive) continue;
+    const dx = t.x - holder.x, dz = t.z - holder.z, d = Math.hypot(dx, dz);
+    if (d < CURSE_BLAST_R + 0.55 * t.stats.size) applyDamage(room, null, t, CURSE_BLAST_DMG, d ? dx / d : 1, d ? dz / d : 0, 'nova');
+  }
+  applyDamage(room, null, holder, CURSE_SELF_DMG, 0, 0, 'curse');
+  const nx = nearestAliveFoe(room, holder);
+  if (nx) passCurse(room, nx, holder, now, 'blast'); else room.curse = null;
+}
+
 function stepEvents(room, now) {
   const map = room.map, ev = room.ev;
   if (!map) return;
@@ -2027,7 +2076,7 @@ function stepBots(room, now, dt) {
         if (found) { hx = found.x; hz = found.z; } else { hx = 0; hz = 0; }
       }
       const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
-      const spd = s.speed * slow * ai.skill * 0.92 * (now < (p.hasteUntil || 0) ? ORB_HASTE_MUL : 1);
+      const spd = s.speed * slow * ai.skill * 0.92 * botSpeedMul(room, p, now);
       nx += hx * spd * dt; nz += hz * spd * dt;
       if (foe) p.rot = Math.atan2(foe.x - p.x, foe.z - p.z); else p.rot = Math.atan2(dx, dz);
     } else if (foe) {
@@ -2051,6 +2100,10 @@ function stepBots(room, now, dt) {
         for (const o of room.orbs) { const d = Math.hypot(o.x - p.x, o.z - p.z); if (d < od && (o.k !== 'heal' || p.hp < s.maxHp * 0.85) && !botDanger(room, now, o.x, o.z)) { ob = o; od = d; } }
         if (ob) { mx = (ob.x - p.x) / od; mz = (ob.z - p.z) / od; }
       }
+      if (room.curse && room.curse.id !== p.id && !low) {                                           // Hot Crown: keep away from the carrier
+        const cp = room.players.get(room.curse.id);
+        if (cp && cp.alive) { const cdx = p.x - cp.x, cdz = p.z - cp.z, cd = Math.hypot(cdx, cdz) || 1; if (cd < 5) { mx = cdx / cd + -cdz / cd * ai.strafe * 0.4; mz = cdz / cd + cdx / cd * ai.strafe * 0.4; } }
+      }
       let ml = Math.hypot(mx, mz) || 1; mx /= ml; mz /= ml;
       // pick the first safe heading (straight, then fanning out); escape when already standing in danger
       const inDanger = botDanger(room, now, p.x, p.z);
@@ -2065,7 +2118,7 @@ function stepBots(room, now, dt) {
       }
       if (best) {
         const slow = (inTar(map, p.x, p.z) ? (map.tarSlow || 1) : 1) * (now < (p.slowUntil || 0) ? p.slowK : 1);
-        const spd = s.speed * slow * ai.skill * 0.92 * (now < (p.hasteUntil || 0) ? ORB_HASTE_MUL : 1);
+        const spd = s.speed * slow * ai.skill * 0.92 * botSpeedMul(room, p, now);
         nx += best.x * spd * dt; nz += best.z * spd * dt;
       }
       // face the foe, swing when in reach
@@ -2169,6 +2222,7 @@ setInterval(() => {
       stepArena(room, now);
       stepEvents(room, now);
       stepOrbs(room, now);
+      stepCurse(room, now);
       stepHazards(room);
       stepFires(room, now, dt);
       stepLegends(room, now, dt);
@@ -2200,6 +2254,7 @@ setInterval(() => {
         rs: Object.fromEntries(Object.entries(room.koth.respawn).filter(([, v]) => v).map(([id, v]) => [id, Math.max(0, Math.ceil((v - now) / 1000))])),
       } : null,
       ob: room.orbs.map((o) => ({ i: o.id, k: o.k, x: o.x, z: o.z, l: r2((o.expire - now) / 1000) })),
+      cs: room.curse ? { i: room.curse.id, f: Math.max(0, Math.ceil((room.curse.fuseAt - now) / 1000)) } : null,
       fr: room.fires.map((f) => ({ i: f.id, x: r2(f.x), z: r2(f.z), l: r2((f.expire - now) / 1000) })),
     });
   }
@@ -2271,7 +2326,7 @@ io.on('connection', (socket) => {
   socket.on('setMode', (m) => {
     const room = roomOf(socket);
     if (!room || room.inMatch || room.hostId !== socket.id) return;
-    room.mode = m === 'koth' ? 'koth' : 'classic';
+    room.mode = m === 'koth' ? 'koth' : m === 'potato' ? 'potato' : 'classic';
     emitRoom(room);
   });
 
